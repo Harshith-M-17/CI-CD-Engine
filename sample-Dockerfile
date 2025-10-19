@@ -1,0 +1,20 @@
+# Sample Dockerfile for Testing
+# This is an example Dockerfile that can be used in repositories for testing
+
+# Use Node.js base image
+FROM node:18-alpine
+
+# Set working directory
+WORKDIR /app
+
+# Copy package files
+COPY package*.json ./
+
+# Install dependencies
+RUN npm install
+
+# Copy application code
+COPY . .
+
+# Run tests
+CMD ["npm", "test"]

@@ -1,0 +1,111 @@
+.build-card {
+  background: white;
+  border-radius: 8px;
+  padding: 1.5rem;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  transition: transform 0.2s, box-shadow 0.2s;
+}
+
+.build-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+}
+
+.build-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 1rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid #eee;
+}
+
+.build-status {
+  display: flex;
+  align-items: center;
+}
+
+.status-badge {
+  padding: 0.5rem 1rem;
+  border-radius: 20px;
+  font-weight: 600;
+  font-size: 0.85rem;
+  letter-spacing: 0.5px;
+}
+
+.status-success {
+  background-color: #d4edda;
+  color: #155724;
+}
+
+.status-failed {
+  background-color: #f8d7da;
+  color: #721c24;
+}
+
+.status-progress {
+  background-color: #fff3cd;
+  color: #856404;
+}
+
+.build-time {
+  color: #666;
+  font-size: 0.9rem;
+}
+
+.build-card-body {
+  margin-bottom: 1rem;
+}
+
+.repo-info {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.repo-label {
+  font-weight: 600;
+  color: #2c3e50;
+  font-size: 0.9rem;
+}
+
+.repo-link {
+  color: #3498db;
+  text-decoration: none;
+  word-break: break-all;
+  transition: color 0.3s;
+}
+
+.repo-link:hover {
+  color: #2980b9;
+  text-decoration: underline;
+}
+
+.build-card-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.view-logs-btn {
+  padding: 0.6rem 1.5rem;
+  background-color: #3498db;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.3s;
+}
+
+.view-logs-btn:hover {
+  background-color: #2980b9;
+}
+
+@media (max-width: 768px) {
+  .build-card-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+  }
+}
