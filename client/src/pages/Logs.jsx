@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import BuildLogs from '../components/BuildLogs';
+import Pipeline from '../components/Pipeline';
 import { getBuildById, triggerDeploy } from '../api';
 import './Logs.css';
 
@@ -161,6 +162,8 @@ function Logs() {
           )}
         </div>
       )}
+
+      <Pipeline steps={build.steps} />
 
       <BuildLogs logs={build.logs} />
 

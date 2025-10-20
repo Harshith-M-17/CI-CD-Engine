@@ -41,7 +41,7 @@ const buildSchema = new mongoose.Schema({
     test: {
       status: {
         type: String,
-        enum: ['pending', 'success', 'failure'],
+        enum: ['pending', 'success', 'failure', 'skipped'],
         default: 'pending',
       },
       logs: {

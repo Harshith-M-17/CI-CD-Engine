@@ -64,7 +64,8 @@ async function processBuildinBackground(buildId, repoUrl) {
       throw new Error('Build not found');
     }
 
-    // Clone repository with timeout
+    // Step 1: Clone repository with timeout
+    build.steps.clone.status = 'pending';
     build.logs += 'Cloning repository...\n';
     await build.save();
     
@@ -75,40 +76,96 @@ async function processBuildinBackground(buildId, repoUrl) {
     
     tempDir = await Promise.race([clonePromise, timeoutPromise]);
     
+    build.steps.clone.status = 'success';
+    build.steps.clone.logs = `Repository cloned successfully to: ${tempDir}`;
     build.logs += `Repository cloned to: ${tempDir}\n`;
     await build.save();
 
-    // Run build and test with timeout
-    build.logs += 'Running Docker build and tests...\n';
+    // Step 2: Build Docker image
+    build.steps.build.status = 'pending';
+    build.logs += 'Building Docker image...\n';
     await build.save();
 
-    const buildPromise = runBuildAndTest(tempDir, buildId.toString());
+    const imageName = `temp-build-${buildId.toString()}`;
+    const { buildDockerImage, runDockerTests, cleanupDockerImage, isDockerAvailable } = require('../utils/dockerRunner');
+    
+    // Check if Docker is available
+    const dockerAvailable = await isDockerAvailable();
+    if (!dockerAvailable) {
+      throw new Error('Docker is not available. Please install Docker and ensure it is running.');
+    }
+
+    // Build with timeout
+    const buildPromise = buildDockerImage(tempDir, imageName);
     const buildTimeoutPromise = new Promise((_, reject) => 
-      setTimeout(() => reject(new Error('Build/test operation timed out after 10 minutes')), timeoutDuration)
+      setTimeout(() => reject(new Error('Build operation timed out after 10 minutes')), timeoutDuration)
     );
     
-    const result = await Promise.race([buildPromise, buildTimeoutPromise]);
-
-    // Update build with results
-    build.status = result.status;
-    build.logs += result.logs;
+    const buildResult = await Promise.race([buildPromise, buildTimeoutPromise]);
+    
+    build.steps.build.status = 'success';
+    build.steps.build.logs = buildResult.logs;
+    build.logs += `=== BUILD LOGS ===\n${buildResult.logs}\n\n`;
     await build.save();
 
-    console.log(`✅ Build completed: ${buildId} - Status: ${result.status}`);
+    // Step 3: Run tests
+    if (buildResult.hasTestScript) {
+      build.steps.test.status = 'pending';
+      build.logs += 'Running tests...\n';
+      await build.save();
 
-    // If build succeeded, optionally trigger deploy
-    if (result.status === 'success') {
-      console.log('🎉 Build succeeded! Ready for deployment.');
+      const testPromise = runDockerTests(imageName, buildResult.hasTestScript);
+      const testTimeoutPromise = new Promise((_, reject) => 
+        setTimeout(() => reject(new Error('Test operation timed out after 10 minutes')), timeoutDuration)
+      );
+      
+      const testLogs = await Promise.race([testPromise, testTimeoutPromise]);
+      
+      build.steps.test.status = 'success';
+      build.steps.test.logs = testLogs;
+      build.logs += `=== TEST LOGS ===\n${testLogs}\n\n`;
+    } else {
+      build.steps.test.status = 'skipped';
+      build.steps.test.logs = 'No test script found in package.json - skipping tests';
+      build.logs += '⚠️ No test script found - skipping tests\n';
     }
+    
+    build.status = 'success';
+    await build.save();
+
+    // Clean up Docker image
+    await cleanupDockerImage(imageName);
+
+    console.log(`✅ Build completed: ${buildId} - Status: success`);
+    console.log('🎉 Build succeeded! Ready for deployment.');
   } catch (error) {
     console.error(`❌ Build failed: ${buildId}`, error.message);
     
     try {
       const build = await Build.findById(buildId);
       if (build) {
+        // Mark failed step based on which step was in progress
+        if (build.steps.clone.status === 'pending') {
+          build.steps.clone.status = 'failure';
+          build.steps.clone.logs = error.message;
+        } else if (build.steps.build.status === 'pending') {
+          build.steps.build.status = 'failure';
+          build.steps.build.logs = error.message;
+        } else if (build.steps.test.status === 'pending') {
+          build.steps.test.status = 'failure';
+          build.steps.test.logs = error.message;
+        }
+        
         build.status = 'failed';
         build.logs += `\n\nERROR: ${error.message}`;
         await build.save();
+        
+        // Clean up Docker image if it exists
+        if (build.steps.build.status === 'success' || build.steps.test.status === 'pending') {
+          const { cleanupDockerImage } = require('../utils/dockerRunner');
+          const imageName = `temp-build-${buildId}`;
+          await cleanupDockerImage(imageName);
+        }
       }
     } catch (updateError) {
       console.error('Failed to update build status:', updateError.message);
@@ -203,8 +260,18 @@ router.post('/deploy', async (req, res) => {
       });
     }
 
+    // Update deploy step to pending
+    build.steps.deploy.status = 'pending';
+    build.steps.deploy.logs = 'Triggering deployment...';
+    await build.save();
+
     console.log('🚀 Triggering Render deployment...');
     const response = await axios.post(deployHookUrl);
+
+    // Update deploy step to success
+    build.steps.deploy.status = 'success';
+    build.steps.deploy.logs = 'Deployment triggered successfully';
+    await build.save();
 
     console.log('✅ Deployment triggered successfully');
     res.json({
@@ -214,6 +281,19 @@ router.post('/deploy', async (req, res) => {
     });
   } catch (error) {
     console.error('❌ Error triggering deployment:', error.message);
+    
+    // Update deploy step to failure if it was being attempted
+    try {
+      const build = await Build.findById(buildId);
+      if (build && build.steps.deploy.status === 'pending') {
+        build.steps.deploy.status = 'failure';
+        build.steps.deploy.logs = error.message;
+        await build.save();
+      }
+    } catch (updateError) {
+      console.error('Failed to update deploy step:', updateError.message);
+    }
+    
     res.status(500).json({ 
       error: 'Failed to trigger deployment', 
       message: error.message 
