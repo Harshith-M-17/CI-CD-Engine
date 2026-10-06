@@ -70,6 +70,10 @@ export class DeployInfo {
   @Prop({ type: String, default: null })
   error: string | null;
 
+  @ApiPropertyOptional({ description: 'Queue job carrying out the current/last action' })
+  @Prop({ type: String, default: null })
+  jobId: string | null;
+
   @ApiPropertyOptional({ description: 'When the state last changed' })
   @Prop({ type: Date, default: null })
   stateChangedAt: Date | null;
@@ -189,11 +193,11 @@ export class Build extends Document {
   @Prop({ required: true, trim: true })
   repoUrl: string;
 
-  @ApiProperty({ enum: BuildStatus, default: BuildStatus.IN_PROGRESS })
+  @ApiProperty({ enum: BuildStatus, default: BuildStatus.QUEUED })
   @Prop({
     type: String,
     enum: BuildStatus,
-    default: BuildStatus.IN_PROGRESS,
+    default: BuildStatus.QUEUED,
   })
   status: BuildStatus;
 

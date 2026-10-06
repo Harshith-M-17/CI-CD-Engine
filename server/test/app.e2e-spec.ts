@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
+import { getQueueToken } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
+import { BUILD_QUEUE } from './../src/queue/queue.constants';
 import { Model } from 'mongoose';
 import request from 'supertest';
 import { AppModule } from './../src/app.module';
@@ -163,6 +166,29 @@ describe('DeployForge API (e2e)', () => {
         .send({ repoUrl: 'https://github.com/owner/repo', config })
         .expect(400);
       expect(res.body.message.join(' ')).toMatch(message);
+    });
+
+    it('POST /api/builds answers 202 at once and queues a job (no build in the API process)', async () => {
+      const started = Date.now();
+      const res = await asAlice(request(http).post('/api/builds'))
+        .send({ repoUrl: 'https://github.com/owner/repo' })
+        .expect(202);
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(res.body).toMatchObject({ message: 'Build queued', status: 'queued' });
+
+      // The job ID is the build ID; no worker runs in this test, so it stays waiting
+      const queue = app.get<Queue>(getQueueToken(BUILD_QUEUE));
+      const job = await queue.getJob(res.body.buildId);
+      expect(await job.getState()).toBe('waiting');
+      expect(job.data).toMatchObject({
+        buildId: res.body.buildId,
+        repoUrl: 'https://github.com/owner/repo',
+      });
+      expect(job.opts).toMatchObject({ attempts: 3 });
+      await job.remove();
+
+      const build = await asAlice(request(http).get(`/api/builds/${res.body.buildId}`)).expect(200);
+      expect(build.body.build.status).toBe('queued');
     });
 
     it('POST /api/deployments returns 404 for an unknown build', () => {

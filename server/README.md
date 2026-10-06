@@ -55,8 +55,24 @@ Deployment states: `created → starting → running ⇄ stopping → stopped`, 
 `deleted`. Every action atomically claims a transitional state, and the stored state is
 reconciled with Docker on each list/action, so crashed or manually removed containers show up.
 
-Builds run inside the API process. If the server restarts mid-build, the build is
-marked failed on the next startup (a queue + worker replaces this later).
+## Processes: API + worker (BullMQ on Redis)
+
+```
+React → API (main.ts) ── save build {queued} / claim deploy state ──► MongoDB
+            └── queue.add(job) ──► Redis (BullMQ) ──► worker (worker.ts)
+                ← 202 Accepted                         ├ builds:      clone → build → test → artifact
+                                                       └ deployments: deploy/start/restart/stop/delete
+```
+
+- The API never runs git or docker builds; it validates, records, enqueues and answers 202.
+- Build job ID = build ID (a build cannot be queued twice). Builds retry transient failures
+  (network, Docker daemon) up to 3 times with exponential backoff; failing tests or a broken
+  Dockerfile fail at once (`UnrecoverableError`). Deploy actions are never retried.
+- If the worker dies mid-job, BullMQ re-queues the stalled job once its lock expires, and the
+  pipeline starts it again from a clean slate (jobs are delivered at least once).
+- On startup the worker fails only builds/deployments whose job no longer exists in Redis,
+  sweeps leftover clone folders and test containers, then starts consuming.
+- If Redis is down the API answers 503 within 5 s instead of hanging.
 
 ## Authentication
 
@@ -74,6 +90,7 @@ marked failed on the next startup (a queue + worker replaces this later).
 - Node.js 22+ (apps are built on Node 24 LTS by default)
 - MongoDB (local or Atlas)
 - Docker, with the daemon running
+- Redis 6.2+ (for BullMQ)
 - Git
 
 ## Setup
@@ -81,13 +98,17 @@ marked failed on the next startup (a queue + worker replaces this later).
 ```bash
 npm install
 cp .env.example .env   # then set MONGO_URI
-npm run start:dev      # http://localhost:5017, Swagger at /api/docs
+docker compose up -d redis   # from the repo root, if you have no local Redis
+npm run start:dev            # API: http://localhost:5017, Swagger at /api/docs
+npm run start:worker:dev     # worker (second terminal); restarts when the API rebuilds dist/
 ```
 
 | Variable | Required | Description |
 |---|---|---|
 | `MONGO_URI` | yes | MongoDB connection string, including the database name |
 | `JWT_ACCESS_SECRET` | yes | Signs access tokens; at least 32 random characters |
+| `REDIS_URL` | no | Redis for the job queues (default `redis://localhost:6379`) |
+| `BUILD_CONCURRENCY` / `DEPLOY_CONCURRENCY` | no | Jobs one worker runs at once (default 2 / 4) |
 | `PORT` | no | API port (default 5000; the client's Vite proxy expects 5017) |
 | `MONGO_DB_NAME` | no | Overrides the database in `MONGO_URI` (e2e tests use `deployforge_e2e`) |
 | `BUILD_WORKSPACE_DIR` | no | Where repos are cloned (default `./temp-builds`) |

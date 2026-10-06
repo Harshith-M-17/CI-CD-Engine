@@ -7,10 +7,11 @@ image once, run the repository's tests inside that exact image, keep it as a
 versioned artifact, and deploy that same tested image as a container on your machine.
 
 ```
-React SPA (Vite :3000) ──/api proxy──► NestJS API (:5017) ──► MongoDB
-                                            │
-                                            ├─ git clone (simple-git)
-                                            └─ Docker CLI ──► app container → localhost:<port>
+React SPA (Vite :3000) ──/api──► NestJS API (:5017) ──► MongoDB
+                                      │ enqueue (202)
+                                      ▼
+                                 Redis (BullMQ) ──► Worker ──► git clone → docker build → test
+                                                         └──► docker run → app on localhost:<port>
 ```
 
 | Part | Stack | Docs |
@@ -20,14 +21,17 @@ React SPA (Vite :3000) ──/api proxy──► NestJS API (:5017) ──► Mo
 
 ## Run locally
 
-Requirements: Node.js 22+, Docker (daemon running), MongoDB (local or Atlas), Git.
+Requirements: Node.js 22+, Docker (daemon running), MongoDB (local or Atlas), Redis, Git.
 
 ```bash
-# API
+docker compose up -d redis   # job queue (skip if Redis already runs locally)
+
+# API + worker
 cd server
 npm install
-cp .env.example .env      # set MONGO_URI
-npm run start:dev         # http://localhost:5017  (Swagger: /api/docs)
+cp .env.example .env      # set MONGO_URI and JWT_ACCESS_SECRET
+npm run start:dev         # API: http://localhost:5017  (Swagger: /api/docs)
+npm run start:worker:dev  # worker, in a second terminal
 
 # Web UI (second terminal)
 cd client
@@ -43,5 +47,6 @@ and set `MONGO_URI=mongodb://localhost:27017/deployforge`.
 
 Early stage. Works today: build → test → deploy of public Node.js repositories,
 with per-step status and logs; each successful build keeps a tested Docker image
-(artifact) that deploys reuse without rebuilding. Not yet: authentication, a job
-queue/worker, health checks, or rollbacks.
+(artifact) that deploys reuse without rebuilding. Builds and deployments run in a
+separate worker fed by a Redis/BullMQ queue; accounts use JWT. Not yet: webhooks, live
+logs, health checks, or rollbacks.

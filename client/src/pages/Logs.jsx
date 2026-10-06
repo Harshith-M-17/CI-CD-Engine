@@ -12,7 +12,13 @@ const POLL_SLOW = 10000;  // 10s once settled
 // has simply never been started, so it must not trigger fast polling.
 const isActive = (b) => {
   if (!b) return false;
-  return b.status === 'in-progress' || b.steps?.deploy?.status === 'running';
+  // Work happens in the worker, so keep polling while anything is queued or changing state
+  return (
+    b.status === 'queued' ||
+    b.status === 'in-progress' ||
+    b.steps?.deploy?.status === 'running' ||
+    ['created', 'starting', 'stopping'].includes(b.deployInfo?.state)
+  );
 };
 
 function Logs() {
@@ -95,8 +101,8 @@ function Logs() {
 
     try {
       const result = await triggerDeploy(id);
-      const urlPart = result.url ? ` Available at: ${result.url}` : '';
-      setDeployMessage(`✅ ${result.message}${urlPart}`);
+      // 202 Accepted: the worker deploys it; polling shows the outcome on this page
+      setDeployMessage(`✅ ${result.message} — the worker is starting the container`);
       setDeployProgress('');
 
       // Refresh to get persisted deployInfo
@@ -137,6 +143,8 @@ function Logs() {
         return '✅';
       case 'failed':
         return '❌';
+      case 'queued':
+        return '⏳';
       case 'in-progress':
         return '🟡';
       default:
@@ -379,7 +387,7 @@ function Logs() {
 
       <BuildLogs logs={build.logs} />
 
-      {(build.status === 'in-progress' || deploying) && (
+      {(isActive(build) || deploying) && (
         <div className="refresh-notice">
           🔄 {deploying ? 'Deployment in progress' : 'Build in progress'}... Auto-refreshing every 2 seconds
         </div>

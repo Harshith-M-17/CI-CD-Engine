@@ -20,9 +20,9 @@ export class BuildsController {
 
   @Post()
   @HttpCode(HttpStatus.ACCEPTED)
-  @ApiOperation({ summary: 'Start a new build from a GitHub repository' })
+  @ApiOperation({ summary: 'Queue a new build of a GitHub repository' })
   @ApiBody({ type: StartBuildDto })
-  @ApiResponse({ status: 202, description: 'Build started successfully' })
+  @ApiResponse({ status: 202, description: 'Build queued; a worker picks it up' })
   @ApiResponse({ status: 400, description: 'Invalid request body' })
   async create(@Body() startBuildDto: StartBuildDto, @CurrentUser() user: AuthUser) {
     return this.buildsService.startBuild(startBuildDto, user.id);

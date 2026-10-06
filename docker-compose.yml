@@ -1,0 +1,16 @@
+# Local infrastructure for DeployForge. MongoDB is expected on Atlas (MONGO_URI);
+# this only provides Redis for the BullMQ job queues.
+#   docker compose up -d redis
+services:
+  redis:
+    image: redis:7-alpine
+    # appendonly: persist every write, so queued jobs survive a Redis restart
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis-data:/data
+    restart: unless-stopped
+
+volumes:
+  redis-data:

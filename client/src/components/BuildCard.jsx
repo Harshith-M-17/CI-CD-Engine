@@ -10,6 +10,8 @@ function BuildCard({ build }) {
         return '✅';
       case 'failed':
         return '❌';
+      case 'queued':
+        return '⏳';
       case 'in-progress':
         return '🟡';
       default:
@@ -23,6 +25,7 @@ function BuildCard({ build }) {
         return 'status-success';
       case 'failed':
         return 'status-failed';
+      case 'queued':
       case 'in-progress':
         return 'status-progress';
       default:

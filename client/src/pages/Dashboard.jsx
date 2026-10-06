@@ -4,7 +4,8 @@ import DeploymentCard from '../components/DeploymentCard';
 import { getAllBuilds, getAllDeployments } from '../api';
 import './Dashboard.css';
 
-const POLL_FAST = 3000;   // 3s when in-progress builds exist
+const POLL_FAST = 3000;   // 3s while builds are queued/running or deployments are changing state
+const TRANSITIONAL = ['created', 'starting', 'stopping'];
 const POLL_SLOW = 15000;  // 15s when everything is settled
 
 function Dashboard() {
@@ -19,7 +20,7 @@ function Dashboard() {
   activeTabRef.current = activeTab;
 
   const hasInProgressBuilds = useCallback(
-    (buildsList) => buildsList.some((b) => b.status === 'in-progress'),
+    (buildsList) => buildsList.some((b) => b.status === 'queued' || b.status === 'in-progress'),
     [],
   );
 
@@ -42,6 +43,7 @@ function Dashboard() {
       const data = await getAllDeployments();
       setDeployments(data.deployments || []);
       setError('');
+      return data.deployments || [];
     } catch (err) {
       setError(err.error || 'Failed to fetch deployments');
     } finally {
@@ -64,10 +66,11 @@ function Dashboard() {
         if (intervalRef.current) clearInterval(intervalRef.current);
         intervalRef.current = setInterval(tick, ms);
       } else {
-        await fetchDeployments();
-        // Deployments list doesn't change as fast — always use slow interval
+        const current = (await fetchDeployments()) || [];
+        // Actions run in the worker: poll fast until every deployment has settled
+        const changing = current.some((d) => TRANSITIONAL.includes(d.deployInfo?.state));
         if (intervalRef.current) clearInterval(intervalRef.current);
-        intervalRef.current = setInterval(tick, POLL_SLOW);
+        intervalRef.current = setInterval(tick, changing ? POLL_FAST : POLL_SLOW);
       }
     };
 
