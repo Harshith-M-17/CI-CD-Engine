@@ -1,29 +1,20 @@
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { configureApp } from './app.setup';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  // Enable CORS
-  app.enableCors();
-
-  // Enable global validation pipe
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    }),
-  );
+  // CORS + global validation pipe
+  configureApp(app);
 
   // Swagger configuration
   const swaggerConfig = new DocumentBuilder()
-    .setTitle('CI/CD Platform API')
+    .setTitle('DeployForge API')
     .setDescription(
-      'REST API for the Cloud-Based Mini CI/CD Platform. ' +
-      'Supports building, testing, and deploying applications from GitHub repositories.',
+      'REST API for DeployForge, a self-hosted CI/CD and application deployment platform. ' +
+        'Supports building, testing, and deploying applications from GitHub repositories.',
     )
     .setVersion('1.0')
     .addTag('Health', 'Health check endpoint')

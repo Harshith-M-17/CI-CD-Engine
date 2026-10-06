@@ -39,7 +39,10 @@ function Pipeline({ steps }) {
         <h3>📊 Pipeline Progress</h3>
         <div className="pipeline-legend">
           <span className="legend-item">
-            <span className="legend-dot pending"></span> Pending
+            <span className="legend-dot pending"></span> Not started
+          </span>
+          <span className="legend-item">
+            <span className="legend-dot running"></span> Running
           </span>
           <span className="legend-item">
             <span className="legend-dot success"></span> Success

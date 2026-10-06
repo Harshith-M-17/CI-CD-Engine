@@ -9,8 +9,33 @@ const execPromise = promisify(exec);
 
 interface BuildResult {
   logs: string;
-  hasTestScript: boolean;
-  testCommand?: string;
+  /** Command to run the repo's tests inside the image, or null if it has none */
+  testCommand: string | null;
+}
+
+export interface NpmScripts {
+  startCommand: string | null;
+  testCommand: string | null;
+}
+
+// `npm init` writes this placeholder test script, which always exits 1
+const NPM_PLACEHOLDER_TEST = /no test specified/i;
+
+/**
+ * Pick the start/test commands from a package.json `scripts` object.
+ * `test` is preferred because it is the npm convention; `test:unit` and
+ * `test:e2e` are fallbacks (e2e suites often need services a build container lacks).
+ */
+export function detectNpmScripts(scripts: Record<string, string> = {}): NpmScripts {
+  const isRealScript = (name: string) =>
+    typeof scripts[name] === 'string' && !NPM_PLACEHOLDER_TEST.test(scripts[name]);
+
+  const testScript = ['test', 'test:unit', 'test:e2e'].find(isRealScript);
+
+  return {
+    startCommand: scripts.start ? 'npm run start' : null,
+    testCommand: testScript ? (testScript === 'test' ? 'npm test' : `npm run ${testScript}`) : null,
+  };
 }
 
 interface ContainerInfo {
@@ -50,36 +75,11 @@ export class DockerService {
     try {
       this.logger.log(`🐳 Building Docker image: ${imageName}`);
 
-      let hasTestScript = false;
-      let testCommand = 'npm test';
-      let startCommand = null;
+      const { startCommand, testCommand } = detectNpmScripts(this.readPackageScripts(tempDir));
 
       // Check if Dockerfile exists
       const dockerfilePath = path.join(tempDir, 'Dockerfile');
       if (!fs.existsSync(dockerfilePath)) {
-        const packageJsonPath = path.join(tempDir, 'package.json');
-        if (fs.existsSync(packageJsonPath)) {
-          const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
-          if (packageJson.scripts) {
-            // prefer a start script for runtime
-            if (packageJson.scripts['start']) {
-              startCommand = 'npm run start';
-            }
-
-            // detect test script
-            if (packageJson.scripts['test:e2e']) {
-              testCommand = 'npm run test:e2e';
-              hasTestScript = true;
-            } else if (packageJson.scripts['test:unit']) {
-              testCommand = 'npm run test:unit';
-              hasTestScript = true;
-            } else if (packageJson.scripts['test']) {
-              testCommand = 'npm test';
-              hasTestScript = true;
-            }
-          }
-        }
-
         // Choose CMD: prefer startCommand for deployed runtime, fallback to a simple echo if none
         const cmdForDockerfile = startCommand
           ? startCommand.split(' ')
@@ -96,19 +96,6 @@ CMD ${JSON.stringify(cmdForDockerfile)}
 `;
         await fs.promises.writeFile(dockerfilePath, dockerfileContent, 'utf8');
         this.logger.log(`⚡ Dockerfile not found. Auto-generated Dockerfile at: ${dockerfilePath}`);
-      } else {
-        // If Dockerfile exists, still try to infer start/test commands from package.json
-        const packageJsonPath = path.join(tempDir, 'package.json');
-        if (fs.existsSync(packageJsonPath)) {
-          const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
-          if (packageJson.scripts) {
-            if (packageJson.scripts['start']) startCommand = 'npm run start';
-            if (packageJson.scripts['test']) {
-              testCommand = 'npm test';
-              hasTestScript = true;
-            }
-          }
-        }
       }
 
       const buildCommand = `docker build -t ${imageName} "${tempDir}"`;
@@ -119,7 +106,7 @@ CMD ${JSON.stringify(cmdForDockerfile)}
 
       const logs = `${stdout}\n${stderr}`;
       this.logger.log(`✅ Docker image built successfully`);
-      return { logs, hasTestScript, testCommand };
+      return { logs, testCommand };
     } catch (error) {
       this.logger.error(`❌ Error building Docker image:`, error.message);
       throw new Error(`Docker build failed: ${error.message}`);
@@ -127,21 +114,29 @@ CMD ${JSON.stringify(cmdForDockerfile)}
   }
 
   /**
-   * Run tests in Docker container
+   * Read `scripts` from the repo's package.json ({} if there is no package.json)
    */
-  async runDockerTests(
-    imageName: string,
-    hasTestScript = true,
-    testCommand = 'npm test',
-  ): Promise<string> {
+  private readPackageScripts(tempDir: string): Record<string, string> {
+    const packageJsonPath = path.join(tempDir, 'package.json');
+    if (!fs.existsSync(packageJsonPath)) {
+      return {};
+    }
     try {
-      this.logger.log(`🧪 Running tests in Docker container`);
+      return JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')).scripts || {};
+    } catch (error) {
+      throw new Error(`package.json is not valid JSON: ${error.message}`);
+    }
+  }
 
-      // If no test script, just run the container with the default CMD (echo message)
-      // Run tests by overriding the container CMD to execute the test command
-      const runCommand = hasTestScript
-        ? `docker run --rm ${imageName} ${testCommand}`
-        : `docker run --rm ${imageName}`;
+  /**
+   * Run tests in Docker container by overriding the image CMD with `testCommand`
+   * (one of the fixed commands produced by detectNpmScripts)
+   */
+  async runDockerTests(imageName: string, testCommand: string): Promise<string> {
+    try {
+      this.logger.log(`🧪 Running tests in Docker container: ${testCommand}`);
+
+      const runCommand = `docker run --rm ${imageName} ${testCommand}`;
 
       const { stdout, stderr } = await execPromise(runCommand, {
         maxBuffer: 1024 * 1024 * 10, // 10MB buffer
@@ -166,7 +161,10 @@ CMD ${JSON.stringify(cmdForDockerfile)}
       await execPromise(`docker rmi -f ${imageName}`);
       this.logger.log(`✅ Docker image removed`);
     } catch (error) {
-      this.logger.error(`⚠️ Error cleaning up Docker image:`, error.message);
+      // A failed build may never have produced the image; nothing to clean up then
+      if (!/No such image/i.test(error.message)) {
+        this.logger.error(`⚠️ Error cleaning up Docker image:`, error.message);
+      }
     }
   }
 
@@ -210,6 +208,10 @@ CMD ${JSON.stringify(cmdForDockerfile)}
 
       const hostPort = await this.getFreePort();
 
+      // Container names are unique, so a previous deploy of the same build would
+      // make `docker run --name` fail. Replace it to keep deploys idempotent.
+      await this.removeContainerIfExists(containerName);
+
       // Run detached and publish a specific host port to container port
       const runCmd = `docker run -d --name ${containerName} -p ${hostPort}:${containerPort} ${imageName}`;
       const { stdout: runOut } = await execPromise(runCmd);
@@ -246,6 +248,24 @@ CMD ${JSON.stringify(cmdForDockerfile)}
       this.logger.log(`✅ Container removed: ${containerNameOrId}`);
     } catch (error) {
       this.logger.error(`⚠️ Error removing container ${containerNameOrId}:`, error.message);
+    }
+  }
+
+  /**
+   * Force-remove a container if it exists; a missing container is not an error
+   */
+  private async removeContainerIfExists(containerName: string): Promise<void> {
+    try {
+      // Recent Docker exits 0 for a missing container; it only prints the name when it removed one
+      const { stdout } = await execPromise(`docker rm -f ${containerName}`);
+      if (stdout.trim()) {
+        this.logger.log(`♻️ Removed previous container: ${containerName}`);
+      }
+    } catch (error) {
+      // Older Docker versions exit 1 for a missing container
+      if (!/No such container/i.test(error.message)) {
+        throw error;
+      }
     }
   }
 

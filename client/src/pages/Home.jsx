@@ -8,24 +8,21 @@ function Home() {
   const [successMessage, setSuccessMessage] = useState('');
   const navigate = useNavigate();
 
+  // Errors propagate to BuildForm, which displays them
   const handleBuildSubmit = async (repoUrl) => {
-    try {
-      const result = await startBuild(repoUrl);
-      setSuccessMessage(`✅ Build started successfully! Build ID: ${result.buildId}`);
-      
-      // Redirect to dashboard after 2 seconds
-      setTimeout(() => {
-        navigate('/dashboard');
-      }, 2000);
-    } catch (error) {
-      throw error;
-    }
+    const result = await startBuild(repoUrl);
+    setSuccessMessage(`✅ Build started successfully! Build ID: ${result.buildId}`);
+
+    // Redirect to dashboard after 2 seconds
+    setTimeout(() => {
+      navigate('/dashboard');
+    }, 2000);
   };
 
   return (
     <div className="home-page">
       <div className="hero-section">
-        <h1 className="hero-title">🚀 CI/CD Platform</h1>
+        <h1 className="hero-title">🚀 DeployForge</h1>
         <p className="hero-subtitle">
           Automated build, test, and deployment for your GitHub repositories
         </p>

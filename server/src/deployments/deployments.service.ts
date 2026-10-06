@@ -1,8 +1,11 @@
 import {
+  BadRequestException,
+  ConflictException,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
-  BadRequestException,
+  OnApplicationBootstrap,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -14,8 +17,10 @@ import { RefreshDeploymentDto } from './dto/refresh-deployment.dto';
 import { GitService } from '../common/services/git.service';
 import { DockerService } from '../common/services/docker.service';
 
+const INTERRUPTED_MESSAGE = 'Interrupted: the server restarted while this deployment was running';
+
 @Injectable()
-export class DeploymentsService {
+export class DeploymentsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(DeploymentsService.name);
 
   constructor(
@@ -25,42 +30,60 @@ export class DeploymentsService {
   ) {}
 
   /**
+   * A deploy still `running` at startup was killed by a restart; mark it failed
+   * so it does not block new deploys of that build forever.
+   */
+  async onApplicationBootstrap() {
+    const result = await this.buildModel.updateMany(
+      { 'steps.deploy.status': BuildStepStatus.RUNNING },
+      {
+        $set: {
+          'steps.deploy.status': BuildStepStatus.FAILURE,
+          'steps.deploy.logs': INTERRUPTED_MESSAGE,
+        },
+      },
+    );
+    if (result.modifiedCount > 0) {
+      this.logger.warn(`Marked ${result.modifiedCount} interrupted deployment(s) as failed`);
+    }
+  }
+
+  /**
    * Deploy a successful build to the platform
    */
   async create(createDeploymentDto: CreateDeploymentDto) {
     const { buildId } = createDeploymentDto;
     let tempDir: string;
 
+    // Atomically claim the build: only a successful build whose deploy is not
+    // already running matches, so two concurrent requests cannot both deploy it.
+    const build = await this.buildModel.findOneAndUpdate(
+      {
+        _id: buildId,
+        status: BuildStatus.SUCCESS,
+        'steps.deploy.status': { $ne: BuildStepStatus.RUNNING },
+      },
+      {
+        $set: {
+          'steps.deploy.status': BuildStepStatus.RUNNING,
+          'steps.deploy.logs': 'Preparing platform deployment...',
+        },
+      },
+      { new: true },
+    );
+
+    if (!build) {
+      throw await this.explainUnclaimableBuild(buildId);
+    }
+
     try {
-      const build = await this.buildModel.findById(buildId);
-
-      if (!build) {
-        throw new NotFoundException(`Build with ID "${buildId}" not found`);
-      }
-
-      if (build.status !== BuildStatus.SUCCESS) {
-        throw new BadRequestException(
-          'Cannot deploy a build that has not succeeded',
-        );
-      }
-
-      // Update deploy step to pending
-      build.steps.deploy.status = BuildStepStatus.PENDING;
-      build.steps.deploy.logs = 'Preparing platform deployment...';
-      await build.save();
-
       // Clone repository for deployment
       this.logger.log(`Cloning repository for deployment: ${build.repoUrl}`);
-      tempDir = await this.gitService.cloneRepository(
-        build.repoUrl,
-        `deploy-${buildId}`,
-      );
+      tempDir = await this.gitService.cloneRepository(build.repoUrl, `deploy-${buildId}`);
 
       // Verify Docker availability
       if (!(await this.dockerService.isDockerAvailable())) {
-        throw new Error(
-          'Docker is not available. Cannot deploy to platform.',
-        );
+        throw new Error('Docker is not available. Cannot deploy to platform.');
       }
 
       const imageName = `platform-deploy-${buildId}`;
@@ -72,7 +95,7 @@ export class DeploymentsService {
 
       await this.dockerService.buildDockerImage(tempDir, imageName);
 
-      // Run container
+      // Run container (replaces any container left by a previous deploy)
       build.steps.deploy.logs = 'Starting container on platform...';
       await build.save();
 
@@ -107,36 +130,34 @@ export class DeploymentsService {
       this.logger.error('Deployment failed:', error.message);
 
       try {
-        const build = await this.buildModel.findById(buildId);
-        if (build) {
-          build.steps.deploy.status = BuildStepStatus.FAILURE;
-          build.steps.deploy.logs = error.message;
-          build.status =
-            build.status === BuildStatus.SUCCESS
-              ? BuildStatus.SUCCESS
-              : BuildStatus.FAILED;
-          build.logs += `\n\nDEPLOY ERROR: ${error.message}`;
-          await build.save();
-        }
+        build.steps.deploy.status = BuildStepStatus.FAILURE;
+        build.steps.deploy.logs = error.message;
+        build.logs += `\n\nDEPLOY ERROR: ${error.message}`;
+        await build.save();
       } catch (updateError) {
-        this.logger.error(
-          'Failed to update deploy step after error:',
-          updateError.message,
-        );
+        this.logger.error('Failed to update deploy step after error:', updateError.message);
       }
 
-      if (
-        error instanceof NotFoundException ||
-        error instanceof BadRequestException
-      ) {
-        throw error;
-      }
-      throw new Error(`Failed to deploy to platform: ${error.message}`);
+      throw new InternalServerErrorException(`Failed to deploy to platform: ${error.message}`);
     } finally {
       if (tempDir) {
         this.gitService.cleanupTempDir(tempDir);
       }
     }
+  }
+
+  /**
+   * Work out why the atomic claim in create() matched nothing
+   */
+  private async explainUnclaimableBuild(buildId: string) {
+    const build = await this.buildModel.findById(buildId).select('status steps.deploy.status');
+    if (!build) {
+      return new NotFoundException(`Build with ID "${buildId}" not found`);
+    }
+    if (build.status !== BuildStatus.SUCCESS) {
+      return new BadRequestException('Cannot deploy a build that has not succeeded');
+    }
+    return new ConflictException('A deployment for this build is already running');
   }
 
   /**
@@ -195,10 +216,7 @@ export class DeploymentsService {
 
       return { success: true, deployInfo: build.deployInfo };
     } catch (error) {
-      if (
-        error instanceof NotFoundException ||
-        error instanceof BadRequestException
-      ) {
+      if (error instanceof NotFoundException || error instanceof BadRequestException) {
         throw error;
       }
       this.logger.error('Error refreshing deploy info:', error.message);

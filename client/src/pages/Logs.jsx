@@ -8,6 +8,13 @@ import './Logs.css';
 const POLL_FAST = 2000;   // 2s while build/deploy is active
 const POLL_SLOW = 10000;  // 10s once settled
 
+// Active = something is actually happening. A deploy step that is 'pending'
+// has simply never been started, so it must not trigger fast polling.
+const isActive = (b) => {
+  if (!b) return false;
+  return b.status === 'in-progress' || b.steps?.deploy?.status === 'running';
+};
+
 function Logs() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -22,15 +29,6 @@ function Logs() {
   const intervalRef = useRef(null);
   const buildRef = useRef(null);
   const deployingRef = useRef(false);
-
-  const isActive = useCallback((b) => {
-    if (!b) return false;
-    // Build still running
-    if (b.status === 'in-progress') return true;
-    // Deploy step currently in progress
-    if (b.steps?.deploy?.status === 'pending') return true;
-    return false;
-  }, []);
 
   const fetchBuildDetails = useCallback(async () => {
     try {
@@ -63,7 +61,7 @@ function Logs() {
         startPolling(false);
       }
     }, ms);
-  }, [fetchBuildDetails, isActive]);
+  }, [fetchBuildDetails]);
 
   // Initial fetch + set up polling
   useEffect(() => {
@@ -83,7 +81,7 @@ function Logs() {
         intervalRef.current = null;
       }
     };
-  }, [id]); // Only depend on route id — NOT on build state
+  }, [fetchBuildDetails, startPolling]); // both change only when the route id changes
 
   const handleDeploy = async () => {
     setDeploying(true);

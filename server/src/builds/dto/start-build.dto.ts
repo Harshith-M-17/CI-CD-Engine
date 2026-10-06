@@ -8,8 +8,9 @@ export class StartBuildDto {
   })
   @IsString()
   @IsNotEmpty()
-  @Matches(/^https:\/\/github\.com\/[\w-]+\/[\w-]+/, {
-    message: 'Invalid GitHub repository URL',
+  // Anchored at both ends: only https://github.com/<owner>/<repo>[.git][/] is accepted
+  @Matches(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/?$/, {
+    message: 'Invalid GitHub repository URL (expected https://github.com/<owner>/<repo>)',
   })
   repoUrl: string;
 }

@@ -11,7 +11,7 @@ function App() {
         <nav className="navbar">
           <div className="nav-container">
             <Link to="/" className="nav-logo">
-              🚀 CI/CD Platform
+              🚀 DeployForge
             </Link>
             <ul className="nav-menu">
               <li className="nav-item">
@@ -33,7 +33,7 @@ function App() {
         </main>
 
         <footer className="footer">
-          <p>© 2025 CI/CD Platform - Built with React & Express</p>
+          <p>© {new Date().getFullYear()} DeployForge - Built with React & NestJS</p>
         </footer>
       </div>
     </Router>

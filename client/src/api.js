@@ -14,13 +14,21 @@ const longRunningClient = axios.create({
   timeout: 300000, // 5 minutes for deploy operations
 });
 
+// Normalise failures to { error: string }, preferring the API's own message.
+// NestJS error bodies look like { statusCode, message: string | string[], error }.
+const toApiError = (error, fallback) => {
+  const data = error.response?.data;
+  const message = Array.isArray(data?.message) ? data.message.join(', ') : data?.message;
+  return { error: message || data?.error || fallback };
+};
+
 // Start a new build
 export const startBuild = async (repoUrl) => {
   try {
     const response = await apiClient.post('/builds', { repoUrl });
     return response.data;
   } catch (error) {
-    throw error.response?.data || { error: 'Failed to start build' };
+    throw toApiError(error, 'Failed to start build');
   }
 };
 
@@ -30,7 +38,7 @@ export const getAllBuilds = async () => {
     const response = await apiClient.get('/builds');
     return response.data;
   } catch (error) {
-    throw error.response?.data || { error: 'Failed to fetch builds' };
+    throw toApiError(error, 'Failed to fetch builds');
   }
 };
 
@@ -40,7 +48,7 @@ export const getBuildById = async (buildId) => {
     const response = await apiClient.get(`/builds/${buildId}`);
     return response.data;
   } catch (error) {
-    throw error.response?.data || { error: 'Failed to fetch build details' };
+    throw toApiError(error, 'Failed to fetch build details');
   }
 };
 
@@ -50,7 +58,7 @@ export const triggerDeploy = async (buildId) => {
     const response = await longRunningClient.post('/deployments', { buildId });
     return response.data;
   } catch (error) {
-    throw error.response?.data || { error: 'Failed to trigger deployment' };
+    throw toApiError(error, 'Failed to trigger deployment');
   }
 };
 
@@ -60,7 +68,7 @@ export const refreshDeployInfo = async (buildId) => {
     const response = await apiClient.post('/deployments/refresh', { buildId });
     return response.data;
   } catch (error) {
-    throw error.response?.data || { error: 'Failed to refresh deployment info' };
+    throw toApiError(error, 'Failed to refresh deployment info');
   }
 };
 
@@ -70,6 +78,6 @@ export const getAllDeployments = async () => {
     const response = await apiClient.get('/deployments');
     return response.data;
   } catch (error) {
-    throw error.response?.data || { error: 'Failed to fetch deployments' };
+    throw toApiError(error, 'Failed to fetch deployments');
   }
 };

@@ -1,8 +1,4 @@
-import {
-  Injectable,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Build } from './schemas/build.schema';
@@ -11,9 +7,16 @@ import { BuildStatus } from '../common/enums/build-status.enum';
 import { BuildStepStatus } from '../common/enums/build-step-status.enum';
 import { GitService } from '../common/services/git.service';
 import { DockerService } from '../common/services/docker.service';
+import { withTimeout } from '../common/utils/with-timeout';
+
+type BuildStepName = 'clone' | 'build' | 'test';
+
+const BUILD_STEPS: BuildStepName[] = ['clone', 'build', 'test'];
+const STEP_TIMEOUT_MS = 600000; // 10 minutes per step
+const INTERRUPTED_MESSAGE = 'Interrupted: the server restarted while this build was running';
 
 @Injectable()
-export class BuildsService {
+export class BuildsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(BuildsService.name);
 
   constructor(
@@ -21,6 +24,33 @@ export class BuildsService {
     private readonly gitService: GitService,
     private readonly dockerService: DockerService,
   ) {}
+
+  /**
+   * Builds run inside this process, so a build still `in-progress` at startup was
+   * killed by a restart and will never finish. Mark it failed so clients stop
+   * treating it as active. (A job queue with a worker replaces this in Phase 9.)
+   */
+  async onApplicationBootstrap() {
+    const interrupted = await this.buildModel.find({ status: BuildStatus.IN_PROGRESS });
+
+    for (const build of interrupted) {
+      // The first unfinished step is the one that was running
+      const step = BUILD_STEPS.find((name) =>
+        [BuildStepStatus.RUNNING, BuildStepStatus.PENDING].includes(build.steps[name].status),
+      );
+      if (step) {
+        build.steps[step].status = BuildStepStatus.FAILURE;
+        build.steps[step].logs = INTERRUPTED_MESSAGE;
+      }
+      build.status = BuildStatus.FAILED;
+      build.logs += `\n\nERROR: ${INTERRUPTED_MESSAGE}`;
+      await build.save();
+    }
+
+    if (interrupted.length > 0) {
+      this.logger.warn(`Marked ${interrupted.length} interrupted build(s) as failed`);
+    }
+  }
 
   /**
    * Start a new build process
@@ -57,8 +87,10 @@ export class BuildsService {
    * Background process for building and testing
    */
   private async processBuildInBackground(buildId: string, repoUrl: string) {
+    const imageName = `temp-build-${buildId}`;
     let tempDir: string;
-    const timeoutDuration = 600000; // 10 minutes timeout
+    let currentStep: BuildStepName | null = null;
+    let imageMayExist = false;
 
     try {
       const build = await this.buildModel.findById(buildId);
@@ -66,17 +98,15 @@ export class BuildsService {
         throw new Error('Build not found');
       }
 
-      // Step 1: Clone repository with timeout
-      build.steps.clone.status = BuildStepStatus.PENDING;
-      build.logs += 'Cloning repository...\n';
-      await build.save();
+      // Step 1: Clone repository
+      currentStep = 'clone';
+      await this.markStepRunning(build, 'clone', 'Cloning repository...');
 
-      const clonePromise = this.gitService.cloneRepository(repoUrl, buildId.toString());
-      const timeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Clone operation timed out after 10 minutes')), timeoutDuration),
+      tempDir = await withTimeout(
+        this.gitService.cloneRepository(repoUrl, buildId),
+        STEP_TIMEOUT_MS,
+        'Clone operation timed out after 10 minutes',
       );
-
-      tempDir = await Promise.race([clonePromise, timeoutPromise]);
 
       build.steps.clone.status = BuildStepStatus.SUCCESS;
       build.steps.clone.logs = `Repository cloned successfully to: ${tempDir}`;
@@ -84,43 +114,35 @@ export class BuildsService {
       await build.save();
 
       // Step 2: Build Docker image
-      build.steps.build.status = BuildStepStatus.PENDING;
-      build.logs += 'Building Docker image...\n';
-      await build.save();
+      currentStep = 'build';
+      await this.markStepRunning(build, 'build', 'Building Docker image...');
 
-      const imageName = `temp-build-${buildId.toString()}`;
-
-      // Check if Docker is available
-      const dockerAvailable = await this.dockerService.isDockerAvailable();
-      if (!dockerAvailable) {
+      if (!(await this.dockerService.isDockerAvailable())) {
         throw new Error('Docker is not available. Please install Docker and ensure it is running.');
       }
 
-      // Build with timeout
-      const buildPromise = this.dockerService.buildDockerImage(tempDir, imageName);
-      const buildTimeoutPromise = new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Build operation timed out after 10 minutes')), timeoutDuration),
+      imageMayExist = true;
+      const buildResult = await withTimeout(
+        this.dockerService.buildDockerImage(tempDir, imageName),
+        STEP_TIMEOUT_MS,
+        'Build operation timed out after 10 minutes',
       );
-
-      const buildResult = await Promise.race([buildPromise, buildTimeoutPromise]);
 
       build.steps.build.status = BuildStepStatus.SUCCESS;
       build.steps.build.logs = buildResult.logs;
       build.logs += `=== BUILD LOGS ===\n${buildResult.logs}\n\n`;
       await build.save();
 
-      // Step 3: Run tests
-      if (buildResult.hasTestScript) {
-        build.steps.test.status = BuildStepStatus.PENDING;
-        build.logs += 'Running tests...\n';
-        await build.save();
+      // Step 3: Run tests inside the image that was just built
+      if (buildResult.testCommand) {
+        currentStep = 'test';
+        await this.markStepRunning(build, 'test', `Running tests (${buildResult.testCommand})...`);
 
-        const testPromise = this.dockerService.runDockerTests(imageName, buildResult.hasTestScript);
-        const testTimeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error('Test operation timed out after 10 minutes')), timeoutDuration),
+        const testLogs = await withTimeout(
+          this.dockerService.runDockerTests(imageName, buildResult.testCommand),
+          STEP_TIMEOUT_MS,
+          'Test operation timed out after 10 minutes',
         );
-
-        const testLogs = await Promise.race([testPromise, testTimeoutPromise]);
 
         build.steps.test.status = BuildStepStatus.SUCCESS;
         build.steps.test.logs = testLogs;
@@ -131,49 +153,51 @@ export class BuildsService {
         build.logs += '⚠️ No test script found - skipping tests\n';
       }
 
+      currentStep = null;
       build.status = BuildStatus.SUCCESS;
       await build.save();
-
-      // Clean up Docker image
-      await this.dockerService.cleanupDockerImage(imageName);
 
       this.logger.log(`Build completed: ${buildId} - Status: success`);
     } catch (error) {
       this.logger.error(`Build failed: ${buildId}`, error.message);
-
-      try {
-        const build = await this.buildModel.findById(buildId);
-        if (build) {
-          // Mark failed step based on which step was in progress
-          if (build.steps.clone.status === BuildStepStatus.PENDING) {
-            build.steps.clone.status = BuildStepStatus.FAILURE;
-            build.steps.clone.logs = error.message;
-          } else if (build.steps.build.status === BuildStepStatus.PENDING) {
-            build.steps.build.status = BuildStepStatus.FAILURE;
-            build.steps.build.logs = error.message;
-          } else if (build.steps.test.status === BuildStepStatus.PENDING) {
-            build.steps.test.status = BuildStepStatus.FAILURE;
-            build.steps.test.logs = error.message;
-          }
-
-          build.status = BuildStatus.FAILED;
-          build.logs += `\n\nERROR: ${error.message}`;
-          await build.save();
-
-          // Clean up Docker image if it exists
-          if (build.steps.build.status === BuildStepStatus.SUCCESS || build.steps.test.status === BuildStepStatus.PENDING) {
-            const imageName = `temp-build-${buildId}`;
-            await this.dockerService.cleanupDockerImage(imageName);
-          }
-        }
-      } catch (updateError) {
-        this.logger.error('Failed to update build status:', updateError.message);
-      }
+      await this.markBuildFailed(buildId, currentStep, error.message);
     } finally {
-      // Clean up temporary directory
+      // The image is not kept yet: deploys rebuild it (artifact reuse is Phase 2)
+      if (imageMayExist) {
+        await this.dockerService.cleanupDockerImage(imageName);
+      }
       if (tempDir) {
         this.gitService.cleanupTempDir(tempDir);
       }
+    }
+  }
+
+  private async markStepRunning(build: Build, step: BuildStepName, message: string) {
+    build.steps[step].status = BuildStepStatus.RUNNING;
+    build.logs += `${message}\n`;
+    await build.save();
+  }
+
+  /**
+   * Mark the step that was running as failed. Later steps stay `pending`
+   * (never started), so the UI does not show them as in progress.
+   */
+  private async markBuildFailed(buildId: string, step: BuildStepName | null, message: string) {
+    try {
+      const build = await this.buildModel.findById(buildId);
+      if (!build) {
+        return;
+      }
+
+      if (step) {
+        build.steps[step].status = BuildStepStatus.FAILURE;
+        build.steps[step].logs = message;
+      }
+      build.status = BuildStatus.FAILED;
+      build.logs += `\n\nERROR: ${message}`;
+      await build.save();
+    } catch (updateError) {
+      this.logger.error('Failed to update build status:', updateError.message);
     }
   }
 
@@ -201,26 +225,19 @@ export class BuildsService {
   }
 
   /**
-   * Get detailed information about a specific build
+   * Get detailed information about a specific build.
+   * `id` is already validated as an ObjectId by ParseObjectIdPipe.
    */
   async findOne(id: string) {
-    try {
-      const build = await this.buildModel.findById(id).exec();
+    const build = await this.buildModel.findById(id).exec();
 
-      if (!build) {
-        throw new NotFoundException('Build not found');
-      }
-
-      return {
-        success: true,
-        build,
-      };
-    } catch (error) {
-      if (error instanceof NotFoundException) {
-        throw error;
-      }
-      this.logger.error('Error fetching build:', error.message);
-      throw new Error(`Failed to fetch build: ${error.message}`);
+    if (!build) {
+      throw new NotFoundException('Build not found');
     }
+
+    return {
+      success: true,
+      build,
+    };
   }
 }

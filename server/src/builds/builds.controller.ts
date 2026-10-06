@@ -1,21 +1,8 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Body,
-  Param,
-  HttpCode,
-  HttpStatus,
-} from '@nestjs/common';
-import {
-  ApiTags,
-  ApiOperation,
-  ApiResponse,
-  ApiParam,
-  ApiBody,
-} from '@nestjs/swagger';
+import { Controller, Get, Post, Body, Param, HttpCode, HttpStatus } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBody } from '@nestjs/swagger';
 import { BuildsService } from './builds.service';
 import { StartBuildDto } from './dto/start-build.dto';
+import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
 
 @ApiTags('Builds')
 @Controller('api/builds')
@@ -43,8 +30,9 @@ export class BuildsController {
   @ApiOperation({ summary: 'Get detailed information about a specific build' })
   @ApiParam({ name: 'id', description: 'Build MongoDB ObjectId' })
   @ApiResponse({ status: 200, description: 'Build details returned' })
+  @ApiResponse({ status: 400, description: 'Malformed build id' })
   @ApiResponse({ status: 404, description: 'Build not found' })
-  async findOne(@Param('id') id: string) {
+  async findOne(@Param('id', ParseObjectIdPipe) id: string) {
     return this.buildsService.findOne(id);
   }
 }

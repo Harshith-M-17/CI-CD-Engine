@@ -2,7 +2,7 @@
 
 # 🚀 NestJS Backend Setup Script
 
-echo "🎯 Setting up NestJS CI/CD Backend..."
+echo "🎯 Setting up DeployForge API..."
 echo ""
 
 # Check if we're in the server directory
@@ -14,8 +14,8 @@ fi
 # Check Node.js version
 echo "📦 Checking Node.js version..."
 NODE_VERSION=$(node -v | cut -d'v' -f2 | cut -d'.' -f1)
-if [ "$NODE_VERSION" -lt 18 ]; then
-    echo "⚠️  Warning: Node.js 18+ is recommended. You have $(node -v)"
+if [ "$NODE_VERSION" -lt 20 ]; then
+    echo "⚠️  Warning: Node.js 20+ is recommended. You have $(node -v)"
 else
     echo "✅ Node.js version: $(node -v)"
 fi
@@ -84,7 +84,7 @@ fi
 # Create temp directories if they don't exist
 echo ""
 echo "📁 Creating temporary directories..."
-mkdir -p temp-builds temp-deploys tmp
+mkdir -p temp-builds
 echo "✅ Temporary directories created"
 
 echo ""
@@ -95,20 +95,19 @@ echo ""
 echo "📋 Next steps:"
 echo ""
 echo "  1. Update .env file with your MongoDB URI"
-echo "     MONGO_URI=mongodb://localhost:27017/cicd-platform"
+echo "     MONGO_URI=mongodb://localhost:27017/deployforge"
 echo ""
 echo "  2. Start the development server:"
 echo "     npm run start:dev"
 echo ""
 echo "  3. Access the API at:"
-echo "     http://localhost:5000"
+echo "     http://localhost:5017"
 echo ""
 echo "  4. Check health endpoint:"
-echo "     curl http://localhost:5000"
+echo "     curl http://localhost:5017"
 echo ""
 echo "📚 Documentation:"
 echo "  - README.md - Getting started guide"
-echo "  - MIGRATION_GUIDE.md - Express to NestJS comparison"
-echo "  - NESTJS_MIGRATION.md - Full migration details"
+echo "  - Swagger UI: http://localhost:5017/api/docs"
 echo ""
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

@@ -10,8 +10,8 @@ function BuildForm({ onSubmit }) {
     e.preventDefault();
     setError('');
 
-    // Validate GitHub URL
-    const githubUrlPattern = /^https:\/\/github\.com\/[\w-]+\/[\w-]+/;
+    // Validate GitHub URL (same rule as the API's StartBuildDto)
+    const githubUrlPattern = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/?$/;
     if (!githubUrlPattern.test(repoUrl)) {
       setError('Please enter a valid GitHub repository URL');
       return;

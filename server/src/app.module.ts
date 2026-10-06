@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { BuildsModule } from './builds/builds.module';
 import { DeploymentsModule } from './deployments/deployments.module';
@@ -11,7 +11,16 @@ import { AppController } from './app.controller';
     ConfigModule.forRoot({
       isGlobal: true,
     }),
-    MongooseModule.forRoot(process.env.MONGO_URI),
+    // forRootAsync reads config after ConfigModule has loaded .env, and fails
+    // fast with a clear message if MONGO_URI is missing
+    MongooseModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        uri: config.getOrThrow<string>('MONGO_URI'),
+        // Optional override of the database named in the URI (e2e tests use their own)
+        dbName: config.get<string>('MONGO_DB_NAME'),
+      }),
+    }),
     CommonModule,
     BuildsModule,
     DeploymentsModule,

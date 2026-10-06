@@ -6,10 +6,7 @@ import { Build, BuildSchema } from './schemas/build.schema';
 import { CommonModule } from '../common/common.module';
 
 @Module({
-  imports: [
-    MongooseModule.forFeature([{ name: Build.name, schema: BuildSchema }]),
-    CommonModule,
-  ],
+  imports: [MongooseModule.forFeature([{ name: Build.name, schema: BuildSchema }]), CommonModule],
   controllers: [BuildsController],
   providers: [BuildsService],
 })

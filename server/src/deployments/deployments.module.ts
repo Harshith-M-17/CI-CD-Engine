@@ -5,9 +5,7 @@ import { DeploymentsService } from './deployments.service';
 import { Build, BuildSchema } from '../builds/schemas/build.schema';
 
 @Module({
-  imports: [
-    MongooseModule.forFeature([{ name: Build.name, schema: BuildSchema }]),
-  ],
+  imports: [MongooseModule.forFeature([{ name: Build.name, schema: BuildSchema }])],
   controllers: [DeploymentsController],
   providers: [DeploymentsService],
   exports: [DeploymentsService],

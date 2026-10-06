@@ -8,20 +8,30 @@ export class GitService {
   private readonly logger = new Logger(GitService.name);
 
   /**
+   * Root folder for cloned repositories. Resolved from the working directory
+   * rather than __dirname, which points inside dist/ (wiped by every `nest build`).
+   */
+  private readonly workspaceRoot = path.resolve(
+    process.env.BUILD_WORKSPACE_DIR || path.join(process.cwd(), 'temp-builds'),
+  );
+
+  /**
    * Clone a GitHub repository to a temporary directory
    * @param repoUrl - The GitHub repository URL
    * @param buildId - Unique build ID to create a unique temp folder
    * @returns Path to the cloned repository
    */
   async cloneRepository(repoUrl: string, buildId: string): Promise<string> {
-    const tempDir = path.join(__dirname, '..', '..', 'temp-builds', buildId);
+    const tempDir = path.join(this.workspaceRoot, buildId);
 
     try {
       this.logger.log(`📂 Creating temp directory: ${tempDir}`);
 
-      // Create temp directory if it doesn't exist
-      if (!fs.existsSync(path.dirname(tempDir))) {
-        fs.mkdirSync(path.dirname(tempDir), { recursive: true });
+      fs.mkdirSync(this.workspaceRoot, { recursive: true });
+
+      // A crashed earlier run can leave this folder behind; git refuses to clone into it
+      if (fs.existsSync(tempDir)) {
+        fs.rmSync(tempDir, { recursive: true, force: true });
       }
 
       this.logger.log(`📥 Cloning repository: ${repoUrl}`);

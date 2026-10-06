@@ -50,6 +50,12 @@
   border-color: #95a5a6;
 }
 
+.step-running {
+  background: white;
+  color: #2980b9;
+  border-color: #2980b9;
+}
+
 .step-success {
   background: white;
   color: #27ae60;
@@ -235,14 +241,19 @@
   background: linear-gradient(135deg, #2c3e50 0%, #34495e 100%);
   color: white;
   border-radius: 12px;
-  .spinner-svg {
-    width: 40px;
-    height: 40px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    position: relative;
-  }
+  padding: 1rem 1.25rem;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.3);
+  z-index: 100;
+  animation: slideUp 0.2s ease;
+}
+
+/* Arrow pointing up at the step indicator */
+.step-tooltip::before {
+  content: '';
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
   border: 10px solid transparent;
   border-bottom-color: #2c3e50;
 }

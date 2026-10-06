@@ -1,254 +1,93 @@
-# CI/CD Platform - NestJS Backend
+# DeployForge — API (NestJS)
 
-A modern, scalable CI/CD platform backend built with NestJS, TypeScript, MongoDB, and Docker.
+Backend for DeployForge, a self-hosted CI/CD and application deployment platform.
+It clones a public GitHub repository, builds a Docker image, runs the repo's tests
+inside that image, and can deploy a successful build as a local container.
 
-## ✨ Features
-
-- 🚀 **Modern Stack**: NestJS + TypeScript + MongoDB
-- 🏗️ **Clean Architecture**: Modular design with DTOs, Services, and Controllers
-- ✅ **Type Safety**: Full TypeScript support with strict typing
-- 🔍 **Validation**: Automatic request validation with class-validator
-- 🐳 **Docker Integration**: Build and deploy containerized applications
-- 📝 **Logging**: Built-in logger for debugging and monitoring
-- 🧪 **Testing**: Jest integration with unit and e2e tests
-- 🔐 **Environment Config**: Secure configuration management
-
-## 🏗️ Architecture
+## Architecture
 
 ```
 src/
-├── main.ts                    # Application bootstrap
-├── app.module.ts              # Root module
-├── app.controller.ts          # Health check endpoint
-├── builds/                    # Builds feature module
-│   ├── builds.module.ts
-│   ├── builds.controller.ts   # REST endpoints
-│   ├── builds.service.ts      # Business logic
-│   ├── dto/                   # Request validation
-│   │   ├── start-build.dto.ts
-│   │   ├── deploy.dto.ts
-│   │   └── refresh-deploy.dto.ts
-│   └── schemas/
-│       └── build.schema.ts    # MongoDB schema
-└── common/                    # Shared utilities
-    ├── common.module.ts
+├── main.ts                     # Bootstrap + Swagger (/api/docs)
+├── app.setup.ts                # CORS + global ValidationPipe (shared with e2e tests)
+├── app.module.ts               # Root module: config, MongoDB, feature modules
+├── app.controller.ts           # GET / health check
+├── builds/                     # CI: clone → docker build → test
+│   ├── builds.controller.ts
+│   ├── builds.service.ts       # Pipeline runner + startup reconciliation
+│   ├── dto/start-build.dto.ts
+│   └── schemas/build.schema.ts # Build document (steps, logs, deployInfo)
+├── deployments/                # CD: run a successful build as a container
+│   ├── deployments.controller.ts
+│   ├── deployments.service.ts
+│   └── dto/
+└── common/                     # Global module shared by builds + deployments
+    ├── enums/                  # BuildStatus, BuildStepStatus
+    ├── pipes/                  # ParseObjectIdPipe (400 for malformed ids)
+    ├── utils/with-timeout.ts
     └── services/
-        ├── git.service.ts     # Git operations
-        └── docker.service.ts  # Docker operations
+        ├── git.service.ts      # simple-git shallow clone into temp-builds/
+        └── docker.service.ts   # Docker CLI: build, test, run, cleanup
 ```
 
-## 🚀 Quick Start
+Pipeline step states: `pending` (not started) → `running` → `success` | `failure` | `skipped`.
 
-### Prerequisites
+Builds run inside the API process. If the server restarts mid-build, the build is
+marked failed on the next startup (a queue + worker replaces this later).
 
-- Node.js 18+ 
-- MongoDB (local or remote)
-- Docker (for building/deploying projects)
+## Prerequisites
+
+- Node.js 20+
+- MongoDB (local or Atlas)
+- Docker, with the daemon running
 - Git
 
-### Installation
+## Setup
 
 ```bash
-# Install dependencies
 npm install
-
-# Copy environment file
-cp .env.example .env
-
-# Update .env with your MongoDB URI
-# MONGO_URI=mongodb://localhost:27017/cicd-platform
+cp .env.example .env   # then set MONGO_URI
+npm run start:dev      # http://localhost:5017, Swagger at /api/docs
 ```
 
-### Development
+| Variable | Required | Description |
+|---|---|---|
+| `MONGO_URI` | yes | MongoDB connection string, including the database name |
+| `PORT` | no | API port (default 5000; the client's Vite proxy expects 5017) |
+| `MONGO_DB_NAME` | no | Overrides the database in `MONGO_URI` (e2e tests use `deployforge_e2e`) |
+| `BUILD_WORKSPACE_DIR` | no | Where repos are cloned (default `./temp-builds`) |
+
+## API
+
+| Method | Route | Description |
+|---|---|---|
+| GET | `/` | Health check |
+| POST | `/api/builds` | Start a build: `{ "repoUrl": "https://github.com/<owner>/<repo>" }` → 202 + `buildId` |
+| GET | `/api/builds` | Latest 50 builds |
+| GET | `/api/builds/:id` | Build details incl. step logs (400 malformed id, 404 unknown) |
+| POST | `/api/deployments` | Deploy a successful build: `{ "buildId": "..." }` (409 if a deploy is already running) |
+| GET | `/api/deployments` | Builds that have a deployment URL |
+| POST | `/api/deployments/refresh` | Re-read a deployed container's port mapping |
 
 ```bash
-# Start in development mode (with hot reload)
-npm run start:dev
-
-# Server will start on http://localhost:5000
-```
-
-### Production
-
-```bash
-# Build the application
-npm run build
-
-# Start production server
-npm run start:prod
-```
-
-## 📚 API Endpoints
-
-### Health Check
-```
-GET /
-```
-
-### Builds
-```
-POST   /api/start-build    # Start a new build
-GET    /api/builds         # Get all builds
-GET    /api/builds/:id     # Get build by ID
-```
-
-### Deployments
-```
-POST   /api/deploy         # Deploy a build
-GET    /api/deployments    # Get all deployments
-POST   /api/deploy/refresh # Refresh deployment info
-```
-
-## 📝 API Examples
-
-### Start a Build
-
-```bash
-curl -X POST http://localhost:5000/api/start-build \
+curl -X POST http://localhost:5017/api/builds \
   -H "Content-Type: application/json" \
-  -d '{"repoUrl": "https://github.com/username/repo"}'
+  -d '{"repoUrl": "https://github.com/digitalocean/sample-nodejs"}'
 ```
 
-Response:
-```json
-{
-  "message": "Build started",
-  "buildId": "507f1f77bcf86cd799439011",
-  "status": "in-progress"
-}
-```
-
-### Get All Builds
+## Tests
 
 ```bash
-curl http://localhost:5000/api/builds
-```
-
-### Deploy a Build
-
-```bash
-curl -X POST http://localhost:5000/api/deploy \
-  -H "Content-Type: application/json" \
-  -d '{"buildId": "507f1f77bcf86cd799439011"}'
-```
-
-## 🧪 Testing
-
-```bash
-# Run unit tests
-npm run test
-
-# Run e2e tests
-npm run test:e2e
-
-# Run tests with coverage
-npm run test:cov
-
-# Run tests in watch mode
-npm run test:watch
-```
-
-## 🔧 Available Scripts
-
-| Command | Description |
-|---------|-------------|
-| `npm run start` | Start the application |
-| `npm run start:dev` | Start with hot reload |
-| `npm run start:debug` | Start in debug mode |
-| `npm run start:prod` | Start production build |
-| `npm run build` | Build the application |
-| `npm run format` | Format code with Prettier |
-| `npm run lint` | Lint and fix code |
-| `npm test` | Run unit tests |
-| `npm run test:watch` | Run tests in watch mode |
-| `npm run test:cov` | Run tests with coverage |
-| `npm run test:e2e` | Run e2e tests |
-
-## 🔒 Environment Variables
-
-Create a `.env` file in the server directory:
-
-```env
-# MongoDB Connection
-MONGO_URI=mongodb://localhost:27017/cicd-platform
-
-# Server Port
-PORT=5000
-```
-
-## 📖 Documentation
-
-- [Migration Guide](./MIGRATION_GUIDE.md) - Express to NestJS migration details
-- [NestJS Migration Docs](./NESTJS_MIGRATION.md) - Full migration documentation
-- [NestJS Official Docs](https://docs.nestjs.com/)
-
-## 🏛️ Design Patterns
-
-This project follows:
-
-- **Dependency Injection**: All services use NestJS DI
-- **Repository Pattern**: MongoDB integration through Mongoose
-- **DTO Pattern**: Request/response validation
-- **Service Layer**: Business logic separated from controllers
-- **Module Pattern**: Feature-based code organization
-
-## 🔍 Code Quality
-
-```bash
-# Lint code
+npm test           # unit tests (no database or Docker needed)
+npm run test:e2e   # HTTP tests against MongoDB (uses the deployforge_e2e database)
 npm run lint
-
-# Format code
-npm run format
 ```
 
-## 🐳 Docker Support
+## Troubleshooting
 
-The backend itself can be containerized:
-
-```dockerfile
-FROM node:18-alpine
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci --only=production
-COPY dist ./dist
-CMD ["node", "dist/main"]
-```
-
-## 🤝 Contributing
-
-1. Follow TypeScript best practices
-2. Write tests for new features
-3. Use conventional commit messages
-4. Run linter before committing
-
-## 📄 License
-
-ISC
-
-## 🆘 Troubleshooting
-
-### MongoDB Connection Error
-- Ensure MongoDB is running
-- Check MONGO_URI in .env file
-- Verify network connectivity
-
-### Docker Not Available
-- Install Docker Desktop
-- Ensure Docker daemon is running
-- Check `docker --version`
-
-### Port Already in Use
-- Change PORT in .env file
-- Kill process using port 5000: `lsof -ti:5000 | xargs kill`
-
-## 📞 Support
-
-For issues and questions, please check:
-- [NestJS Documentation](https://docs.nestjs.com/)
-- [Migration Guide](./MIGRATION_GUIDE.md)
-- Project documentation files
-
----
-
-Built with ❤️ using NestJS
+- **`command not found` for jest/eslint/tsc**: the project path contains a `:`
+  (e.g. `CI:CD Engine`). npm adds `<path>/node_modules/.bin` to `PATH`, and `:` is
+  the `PATH` separator, so the entry breaks. Rename the folder (e.g. `deployforge`).
+- **`querySrv ENOTFOUND`**: the Atlas cluster host in `MONGO_URI` does not resolve;
+  check the cluster still exists in Atlas.
+- **Docker is not available**: start Docker Desktop and check `docker info`.

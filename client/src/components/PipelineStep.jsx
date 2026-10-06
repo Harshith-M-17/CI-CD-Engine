@@ -4,8 +4,11 @@ import './PipelineStep.css';
 function PipelineStep({ step, status, logs, icon }) {
   const [showTooltip, setShowTooltip] = useState(false);
 
+  // 'pending' = not started yet; only 'running' gets the spinner
   const getStatusClass = () => {
     switch (status) {
+      case 'running':
+        return 'step-running';
       case 'success':
         return 'step-success';
       case 'failure':
@@ -18,28 +21,14 @@ function PipelineStep({ step, status, logs, icon }) {
     }
   };
 
-  const getStatusIcon = () => {
-    switch (status) {
-      case 'success':
-        return '✓';
-      case 'failure':
-        return '✗';
-      case 'skipped':
-        return '⊘';
-      case 'pending':
-      default:
-        return '○';
-    }
-  };
-
   return (
-    <div 
+    <div
       className="pipeline-step"
       onMouseEnter={() => setShowTooltip(true)}
       onMouseLeave={() => setShowTooltip(false)}
     >
       <div className={`step-indicator ${getStatusClass()}`}>
-        {status === 'pending' ? (
+        {status === 'running' ? (
           <span className="step-status-icon spinner-svg">
             <svg width="40" height="40" viewBox="0 0 40 40">
               <defs>

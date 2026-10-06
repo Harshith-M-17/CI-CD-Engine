@@ -80,7 +80,7 @@ function Dashboard() {
     setLoading(true);
 
     if (activeTab === 'builds') {
-      fetchBuilds(true).then((currentBuilds) => {
+      fetchBuilds(true).then(() => {
         startPolling();
       });
     } else {
@@ -95,19 +95,7 @@ function Dashboard() {
         intervalRef.current = null;
       }
     };
-  }, [activeTab]);
-
-  const getStatusCounts = () => {
-    const counts = {
-      total: builds.length,
-      success: builds.filter(b => b.status === 'success').length,
-      failed: builds.filter(b => b.status === 'failed').length,
-      inProgress: builds.filter(b => b.status === 'in-progress').length,
-    };
-    return counts;
-  };
-
-  const stats = getStatusCounts();
+  }, [activeTab, fetchBuilds, fetchDeployments, startPolling]); // the callbacks are stable
 
   const renderContent = () => {
     if (loading) {

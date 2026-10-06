@@ -1,17 +1,5 @@
-import {
-  Controller,
-  Get,
-  Post,
-  Body,
-  HttpCode,
-  HttpStatus,
-} from '@nestjs/common';
-import {
-  ApiTags,
-  ApiOperation,
-  ApiResponse,
-  ApiBody,
-} from '@nestjs/swagger';
+import { Controller, Get, Post, Body, HttpCode, HttpStatus } from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiBody } from '@nestjs/swagger';
 import { DeploymentsService } from './deployments.service';
 import { CreateDeploymentDto } from './dto/create-deployment.dto';
 import { RefreshDeploymentDto } from './dto/refresh-deployment.dto';
@@ -28,6 +16,7 @@ export class DeploymentsController {
   @ApiResponse({ status: 201, description: 'Deployment created successfully' })
   @ApiResponse({ status: 400, description: 'Build has not succeeded' })
   @ApiResponse({ status: 404, description: 'Build not found' })
+  @ApiResponse({ status: 409, description: 'A deployment for this build is already running' })
   async create(@Body() createDeploymentDto: CreateDeploymentDto) {
     return this.deploymentsService.create(createDeploymentDto);
   }
