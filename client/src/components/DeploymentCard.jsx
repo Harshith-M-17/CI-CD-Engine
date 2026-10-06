@@ -10,6 +10,12 @@ function DeploymentCard({ deployment }) {
       <p>URL: {deployInfo.url ? (
         <a href={deployInfo.url} target="_blank" rel="noopener noreferrer">{deployInfo.url}</a>
       ) : 'N/A'}</p>
+      {deployInfo.imageRef && (
+        <p>
+          Running: <code>{deployInfo.imageRef}</code>
+          {deployInfo.commitSha && <> (commit <code>{deployInfo.commitSha.slice(0, 7)}</code>)</>}
+        </p>
+      )}
       <div className="deployment-actions">
         <button onClick={() => alert('Stop deployment')}>Stop</button>
         <button onClick={() => alert('Restart deployment')}>Restart</button>

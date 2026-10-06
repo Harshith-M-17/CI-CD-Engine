@@ -64,6 +64,15 @@ function BuildCard({ build }) {
             {build.repoUrl}
           </a>
         </div>
+        {build.commitSha && (
+          <div className="repo-info">
+            <span className="repo-label">Commit:</span>
+            <code className="commit-sha">{build.commitSha.slice(0, 7)}</code>
+            {build.artifact?.status === 'available' && (
+              <span className="artifact-badge" title="Tested image kept and deployable">📦 artifact</span>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="build-card-footer">

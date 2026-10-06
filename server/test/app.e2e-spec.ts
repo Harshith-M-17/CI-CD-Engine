@@ -1,8 +1,12 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
+import { getModelToken } from '@nestjs/mongoose';
+import { Model } from 'mongoose';
 import request from 'supertest';
 import { AppModule } from './../src/app.module';
 import { configureApp } from './../src/app.setup';
+import { Build } from './../src/builds/schemas/build.schema';
+import { BuildStatus } from './../src/common/enums/build-status.enum';
 
 describe('DeployForge API (e2e)', () => {
   let app: INestApplication;
@@ -51,5 +55,24 @@ describe('DeployForge API (e2e)', () => {
       .post('/api/deployments')
       .send({ buildId: '507f1f77bcf86cd799439011' })
       .expect(404);
+  });
+
+  it('POST /api/deployments refuses a successful build that has no artifact (no rebuild)', async () => {
+    // e.g. a build that succeeded before artifacts existed
+    const buildModel = app.get<Model<Build>>(getModelToken(Build.name));
+    const legacy = await buildModel.create({
+      repoUrl: 'https://github.com/owner/repo',
+      status: BuildStatus.SUCCESS,
+    });
+
+    try {
+      const res = await request(app.getHttpServer())
+        .post('/api/deployments')
+        .send({ buildId: legacy._id.toString() })
+        .expect(409);
+      expect(res.body.message).toMatch(/no deployable artifact/);
+    } finally {
+      await buildModel.deleteOne({ _id: legacy._id });
+    }
   });
 });

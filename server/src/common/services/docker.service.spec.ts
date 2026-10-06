@@ -1,4 +1,23 @@
-import { detectNpmScripts } from './docker.service';
+import { detectNpmScripts, formatLabelArgs } from './docker.service';
+
+describe('formatLabelArgs', () => {
+  it('formats OCI labels with URL values', () => {
+    expect(
+      formatLabelArgs({
+        'org.opencontainers.image.source': 'https://github.com/owner/repo',
+        'dev.deployforge.build-id': '6ac48e22dda317540b5ba49e',
+      }),
+    ).toBe(
+      '--label org.opencontainers.image.source=https://github.com/owner/repo ' +
+        '--label dev.deployforge.build-id=6ac48e22dda317540b5ba49e',
+    );
+  });
+
+  it('refuses values containing shell metacharacters', () => {
+    expect(() => formatLabelArgs({ key: 'value; rm -rf /' })).toThrow(/unsafe label value/);
+    expect(() => formatLabelArgs({ 'key=x $(whoami)': 'v' })).toThrow(/unsafe label key/);
+  });
+});
 
 describe('detectNpmScripts', () => {
   it('returns no commands when there are no scripts', () => {

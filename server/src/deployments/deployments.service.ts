@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -12,9 +13,9 @@ import { Model } from 'mongoose';
 import { Build } from '../builds/schemas/build.schema';
 import { BuildStatus } from '../common/enums/build-status.enum';
 import { BuildStepStatus } from '../common/enums/build-step-status.enum';
+import { ArtifactStatus } from '../common/enums/artifact-status.enum';
 import { CreateDeploymentDto } from './dto/create-deployment.dto';
 import { RefreshDeploymentDto } from './dto/refresh-deployment.dto';
-import { GitService } from '../common/services/git.service';
 import { DockerService } from '../common/services/docker.service';
 
 const INTERRUPTED_MESSAGE = 'Interrupted: the server restarted while this deployment was running';
@@ -25,7 +26,6 @@ export class DeploymentsService implements OnApplicationBootstrap {
 
   constructor(
     @InjectModel(Build.name) private readonly buildModel: Model<Build>,
-    private readonly gitService: GitService,
     private readonly dockerService: DockerService,
   ) {}
 
@@ -49,24 +49,27 @@ export class DeploymentsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Deploy a successful build to the platform
+   * Deploy a build's tested artifact. There is no clone and no docker build here:
+   * the container runs from the exact image ID the tests ran against. If that
+   * image is gone, the deploy fails rather than silently rebuilding.
    */
   async create(createDeploymentDto: CreateDeploymentDto) {
     const { buildId } = createDeploymentDto;
-    let tempDir: string;
 
-    // Atomically claim the build: only a successful build whose deploy is not
-    // already running matches, so two concurrent requests cannot both deploy it.
+    // Atomically claim the build: only a successful build with an available
+    // artifact and no deploy already running matches, so two concurrent
+    // requests cannot both deploy it.
     const build = await this.buildModel.findOneAndUpdate(
       {
         _id: buildId,
         status: BuildStatus.SUCCESS,
+        'artifact.status': ArtifactStatus.AVAILABLE,
         'steps.deploy.status': { $ne: BuildStepStatus.RUNNING },
       },
       {
         $set: {
           'steps.deploy.status': BuildStepStatus.RUNNING,
-          'steps.deploy.logs': 'Preparing platform deployment...',
+          'steps.deploy.logs': 'Preparing deployment...',
         },
       },
       { new: true },
@@ -76,47 +79,50 @@ export class DeploymentsService implements OnApplicationBootstrap {
       throw await this.explainUnclaimableBuild(buildId);
     }
 
-    try {
-      // Clone repository for deployment
-      this.logger.log(`Cloning repository for deployment: ${build.repoUrl}`);
-      tempDir = await this.gitService.cloneRepository(build.repoUrl, `deploy-${buildId}`);
+    const { imageRef, imageId } = build.artifact;
 
-      // Verify Docker availability
+    try {
       if (!(await this.dockerService.isDockerAvailable())) {
         throw new Error('Docker is not available. Cannot deploy to platform.');
       }
 
-      const imageName = `platform-deploy-${buildId}`;
-      const containerName = `platform-${buildId}`;
-
-      // Build image for deployment
-      build.steps.deploy.logs = 'Building Docker image for deployment...';
-      await build.save();
-
-      await this.dockerService.buildDockerImage(tempDir, imageName);
+      // The artifact must still exist with the same content-addressed ID
+      const image = await this.dockerService.inspectImage(imageId);
+      if (!image) {
+        build.artifact.status = ArtifactStatus.DELETED;
+        throw new ConflictException(
+          `Artifact ${imageRef} no longer exists on this host. Start a new build to deploy this code.`,
+        );
+      }
 
       // Run container (replaces any container left by a previous deploy)
-      build.steps.deploy.logs = 'Starting container on platform...';
+      build.steps.deploy.logs = `Starting container from ${imageRef}...`;
       await build.save();
 
+      const containerName = `platform-${buildId}`;
       const containerPort = 3000;
       const runResult = await this.dockerService.runDockerContainer(
-        imageName,
+        imageId,
         containerName,
         containerPort,
       );
 
-      // Persist deployment info
+      // Persist deployment info, including exactly which artifact is running
       build.steps.deploy.status = BuildStepStatus.SUCCESS;
-      build.steps.deploy.logs = `Deployed at ${runResult.url} (container: ${runResult.containerId})`;
+      build.steps.deploy.logs = `Deployed ${imageRef} at ${runResult.url} (container: ${runResult.containerId})`;
       build.deployInfo = {
         url: runResult.url,
         containerId: runResult.containerId,
         hostPort: runResult.hostPort || null,
         portMappings: runResult.portMappings || null,
         deployedAt: new Date(),
+        imageRef,
+        imageId,
+        commitSha: build.commitSha,
       };
-      build.logs += `\n\n=== DEPLOY ===\nDeployed at: ${runResult.url}\nContainer: ${runResult.containerId}\n`;
+      build.logs +=
+        `\n\n=== DEPLOY ===\nArtifact: ${imageRef} (${imageId})\n` +
+        `Deployed at: ${runResult.url}\nContainer: ${runResult.containerId}\n`;
       await build.save();
 
       return {
@@ -125,6 +131,9 @@ export class DeploymentsService implements OnApplicationBootstrap {
         url: runResult.url,
         containerId: runResult.containerId,
         portMappings: runResult.portMappings,
+        imageRef,
+        imageId,
+        commitSha: build.commitSha,
       };
     } catch (error) {
       this.logger.error('Deployment failed:', error.message);
@@ -138,11 +147,10 @@ export class DeploymentsService implements OnApplicationBootstrap {
         this.logger.error('Failed to update deploy step after error:', updateError.message);
       }
 
-      throw new InternalServerErrorException(`Failed to deploy to platform: ${error.message}`);
-    } finally {
-      if (tempDir) {
-        this.gitService.cleanupTempDir(tempDir);
+      if (error instanceof HttpException) {
+        throw error;
       }
+      throw new InternalServerErrorException(`Failed to deploy to platform: ${error.message}`);
     }
   }
 
@@ -150,12 +158,20 @@ export class DeploymentsService implements OnApplicationBootstrap {
    * Work out why the atomic claim in create() matched nothing
    */
   private async explainUnclaimableBuild(buildId: string) {
-    const build = await this.buildModel.findById(buildId).select('status steps.deploy.status');
+    const build = await this.buildModel
+      .findById(buildId)
+      .select('status artifact.status steps.deploy.status');
     if (!build) {
       return new NotFoundException(`Build with ID "${buildId}" not found`);
     }
     if (build.status !== BuildStatus.SUCCESS) {
       return new BadRequestException('Cannot deploy a build that has not succeeded');
+    }
+    if (build.artifact?.status !== ArtifactStatus.AVAILABLE) {
+      return new ConflictException(
+        `This build has no deployable artifact (artifact status: ${build.artifact?.status ?? 'none'}). ` +
+          'Start a new build to deploy this code.',
+      );
     }
     return new ConflictException('A deployment for this build is already running');
   }
@@ -202,13 +218,6 @@ export class DeploymentsService implements OnApplicationBootstrap {
 
       const info = await this.dockerService.inspectContainerPorts(containerId);
 
-      build.deployInfo = build.deployInfo || {
-        url: null,
-        containerId: null,
-        hostPort: null,
-        portMappings: null,
-        deployedAt: null,
-      };
       build.deployInfo.hostPort = info.hostPort;
       build.deployInfo.url = info.url;
       build.deployInfo.portMappings = info.portMappings;

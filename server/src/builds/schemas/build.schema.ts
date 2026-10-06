@@ -3,6 +3,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Document } from 'mongoose';
 import { BuildStatus } from '../../common/enums/build-status.enum';
 import { BuildStepStatus } from '../../common/enums/build-step-status.enum';
+import { ArtifactStatus } from '../../common/enums/artifact-status.enum';
 
 @Schema({ _id: false })
 export class BuildStep {
@@ -63,9 +64,58 @@ export class DeployInfo {
   @ApiPropertyOptional({ description: 'Deployment timestamp' })
   @Prop({ type: Date, default: null })
   deployedAt: Date | null;
+
+  @ApiPropertyOptional({ description: 'Tag of the artifact image that is running' })
+  @Prop({ type: String, default: null })
+  imageRef: string | null;
+
+  @ApiPropertyOptional({ description: 'Image ID (sha256) of the artifact that is running' })
+  @Prop({ type: String, default: null })
+  imageId: string | null;
+
+  @ApiPropertyOptional({ description: 'Commit SHA of the code that is running' })
+  @Prop({ type: String, default: null })
+  commitSha: string | null;
 }
 
 export const DeployInfoSchema = SchemaFactory.createForClass(DeployInfo);
+
+/**
+ * The Docker image a successful build produced. Built once, tested by image ID,
+ * and deployed by that same image ID (never rebuilt).
+ */
+@Schema({ _id: false })
+export class Artifact {
+  @ApiProperty({ enum: ArtifactStatus, default: ArtifactStatus.PENDING })
+  @Prop({ type: String, enum: ArtifactStatus, default: ArtifactStatus.PENDING })
+  status: ArtifactStatus;
+
+  @ApiPropertyOptional({ example: 'deployforge/owner/repo' })
+  @Prop({ type: String, default: null })
+  imageName: string | null;
+
+  @ApiPropertyOptional({ example: 'f3a9c1d-6ac48e22dda317540b5ba49e' })
+  @Prop({ type: String, default: null })
+  imageTag: string | null;
+
+  @ApiPropertyOptional({ description: 'imageName:imageTag' })
+  @Prop({ type: String, default: null })
+  imageRef: string | null;
+
+  @ApiPropertyOptional({ description: 'Content-addressed image ID (sha256:...)' })
+  @Prop({ type: String, default: null })
+  imageId: string | null;
+
+  @ApiPropertyOptional({ description: 'Image size in bytes' })
+  @Prop({ type: Number, default: null })
+  sizeBytes: number | null;
+
+  @ApiPropertyOptional({ description: 'When the artifact became available' })
+  @Prop({ type: Date, default: null })
+  createdAt: Date | null;
+}
+
+export const ArtifactSchema = SchemaFactory.createForClass(Artifact);
 
 @Schema({ timestamps: true })
 export class Build extends Document {
@@ -81,6 +131,14 @@ export class Build extends Document {
   })
   status: BuildStatus;
 
+  @ApiPropertyOptional({ description: 'Commit SHA that was built (HEAD of the cloned branch)' })
+  @Prop({ type: String, default: null })
+  commitSha: string | null;
+
+  @ApiPropertyOptional({ description: 'Branch that was cloned' })
+  @Prop({ type: String, default: null })
+  branch: string | null;
+
   @ApiProperty({ description: 'Aggregated build logs' })
   @Prop({ type: String, default: '' })
   logs: string;
@@ -88,6 +146,10 @@ export class Build extends Document {
   @ApiProperty({ type: BuildSteps })
   @Prop({ type: BuildStepsSchema, default: () => ({}) })
   steps: BuildSteps;
+
+  @ApiProperty({ type: Artifact })
+  @Prop({ type: ArtifactSchema, default: () => ({}) })
+  artifact: Artifact;
 
   @ApiProperty({ type: DeployInfo })
   @Prop({ type: DeployInfoSchema, default: () => ({}) })
@@ -101,6 +163,9 @@ export class Build extends Document {
 }
 
 export const BuildSchema = SchemaFactory.createForClass(Build);
+
+// Supports the retention query: available artifacts of one image, newest first
+BuildSchema.index({ 'artifact.imageName': 1, 'artifact.status': 1, createdAt: -1 });
 
 BuildSchema.pre('save', function (next) {
   this.updatedAt = new Date();

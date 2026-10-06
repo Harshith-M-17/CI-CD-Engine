@@ -3,8 +3,8 @@
 **Self-hosted CI/CD & application deployment platform.**
 
 Paste a public GitHub repository URL and DeployForge will clone it, build a Docker
-image, run the repository's tests inside that image, and deploy a successful build
-as a container on your machine.
+image once, run the repository's tests inside that exact image, keep it as a
+versioned artifact, and deploy that same tested image as a container on your machine.
 
 ```
 React SPA (Vite :3000) ──/api proxy──► NestJS API (:5017) ──► MongoDB
@@ -42,5 +42,6 @@ and set `MONGO_URI=mongodb://localhost:27017/deployforge`.
 ## Status
 
 Early stage. Works today: build → test → deploy of public Node.js repositories,
-with per-step status and logs. Not yet: authentication, a job queue/worker,
-artifact reuse between test and deploy, health checks, or rollbacks.
+with per-step status and logs; each successful build keeps a tested Docker image
+(artifact) that deploys reuse without rebuilding. Not yet: authentication, a job
+queue/worker, health checks, or rollbacks.

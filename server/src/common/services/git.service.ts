@@ -49,6 +49,23 @@ export class GitService {
   }
 
   /**
+   * The commit and branch that were actually cloned. A branch name is a moving
+   * pointer; the SHA identifies exactly which code the artifact was built from.
+   * Returns nulls rather than failing the build if git cannot report them.
+   */
+  async getHeadCommit(repoDir: string): Promise<{ sha: string | null; branch: string | null }> {
+    try {
+      const git = simpleGit(repoDir);
+      const sha = (await git.revparse(['HEAD'])).trim();
+      const branch = (await git.revparse(['--abbrev-ref', 'HEAD'])).trim();
+      return { sha, branch: branch === 'HEAD' ? null : branch };
+    } catch (error) {
+      this.logger.warn(`Could not read HEAD commit in ${repoDir}: ${error.message}`);
+      return { sha: null, branch: null };
+    }
+  }
+
+  /**
    * Clean up temporary directory after build
    * @param tempDir - Path to the temporary directory
    */

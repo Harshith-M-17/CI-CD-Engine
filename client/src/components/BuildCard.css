@@ -109,3 +109,17 @@
     gap: 0.5rem;
   }
 }
+
+.commit-sha {
+  font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
+  font-size: 0.85rem;
+  background: #f4f6f7;
+  padding: 0.1rem 0.4rem;
+  border-radius: 4px;
+}
+
+.artifact-badge {
+  margin-left: 0.5rem;
+  font-size: 0.8rem;
+  color: #1e8449;
+}

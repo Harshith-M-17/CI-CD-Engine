@@ -51,6 +51,33 @@ interface PortInspectInfo {
   portMappings: string;
 }
 
+export interface ImageInfo {
+  /** Content-addressed image ID, e.g. sha256:4f3c... */
+  id: string;
+  sizeBytes: number;
+}
+
+// Values interpolated into shell commands must not contain shell metacharacters.
+// (Phase 3 replaces exec() strings with argument arrays, removing the shell entirely.)
+const SHELL_SAFE = /^[A-Za-z0-9._:/@-]+$/;
+
+function assertShellSafe(value: string, what: string): string {
+  if (!SHELL_SAFE.test(value)) {
+    throw new Error(`Refusing unsafe ${what} in docker command: ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+/** `--label key=value ...` for docker build; key and value are each validated */
+export function formatLabelArgs(labels: Record<string, string>): string {
+  return Object.entries(labels)
+    .map(
+      ([key, value]) =>
+        `--label ${assertShellSafe(key, 'label key')}=${assertShellSafe(value, 'label value')}`,
+    )
+    .join(' ');
+}
+
 @Injectable()
 export class DockerService {
   private readonly logger = new Logger(DockerService.name);
@@ -69,11 +96,16 @@ export class DockerService {
   }
 
   /**
-   * Build Docker image from repository
+   * Build Docker image from repository, tagged `imageRef` and stamped with `labels`
+   * (OCI metadata such as the source commit, readable later with `docker inspect`)
    */
-  async buildDockerImage(tempDir: string, imageName: string): Promise<BuildResult> {
+  async buildDockerImage(
+    tempDir: string,
+    imageRef: string,
+    labels: Record<string, string> = {},
+  ): Promise<BuildResult> {
     try {
-      this.logger.log(`🐳 Building Docker image: ${imageName}`);
+      this.logger.log(`🐳 Building Docker image: ${imageRef}`);
 
       const { startCommand, testCommand } = detectNpmScripts(this.readPackageScripts(tempDir));
 
@@ -98,10 +130,14 @@ CMD ${JSON.stringify(cmdForDockerfile)}
         this.logger.log(`⚡ Dockerfile not found. Auto-generated Dockerfile at: ${dockerfilePath}`);
       }
 
-      const buildCommand = `docker build -t ${imageName} "${tempDir}"`;
+      const tag = assertShellSafe(imageRef, 'image reference');
+      // --progress=plain: readable line-by-line logs instead of BuildKit's TTY animation
+      const buildCommand = `docker build --progress=plain -t ${tag} ${formatLabelArgs(labels)} "${tempDir}"`;
       const { stdout, stderr } = await execPromise(buildCommand, {
         maxBuffer: 1024 * 1024 * 10, // 10MB buffer
-        env: { ...process.env, DOCKER_BUILDKIT: '0' }, // Disable buildkit to use legacy builder
+        // BuildKit (Docker's default builder) keeps no intermediate images, so failed
+        // builds leave no dangling <none> images behind, unlike the legacy builder
+        env: { ...process.env, DOCKER_BUILDKIT: '1' },
       });
 
       const logs = `${stdout}\n${stderr}`;
@@ -129,14 +165,54 @@ CMD ${JSON.stringify(cmdForDockerfile)}
   }
 
   /**
-   * Run tests in Docker container by overriding the image CMD with `testCommand`
-   * (one of the fixed commands produced by detectNpmScripts)
+   * Content-addressed ID and size of an image, or null if it does not exist locally
    */
-  async runDockerTests(imageName: string, testCommand: string): Promise<string> {
+  async inspectImage(imageRef: string): Promise<ImageInfo | null> {
+    try {
+      const { stdout } = await execPromise(
+        `docker image inspect --format '{{.Id}} {{.Size}}' ${assertShellSafe(imageRef, 'image reference')}`,
+      );
+      const [id, size] = stdout.trim().split(' ');
+      return { id, sizeBytes: Number(size) };
+    } catch (error) {
+      if (/No such image/i.test(error.message)) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Remove an image tag WITHOUT --force: Docker refuses while any container
+   * (running or stopped) still uses the image, which is the safety we want
+   * when pruning old artifacts.
+   */
+  async removeImage(imageRef: string): Promise<'removed' | 'missing' | 'in-use'> {
+    try {
+      await execPromise(`docker rmi ${assertShellSafe(imageRef, 'image reference')}`);
+      return 'removed';
+    } catch (error) {
+      if (/No such image/i.test(error.message)) {
+        return 'missing';
+      }
+      if (/conflict|being used/i.test(error.message)) {
+        return 'in-use';
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Run tests in Docker container by overriding the image CMD with `testCommand`
+   * (one of the fixed commands produced by detectNpmScripts).
+   * `image` should be the image ID, so the tested image is exactly the deployed one.
+   */
+  async runDockerTests(image: string, testCommand: string): Promise<string> {
     try {
       this.logger.log(`🧪 Running tests in Docker container: ${testCommand}`);
 
-      const runCommand = `docker run --rm ${imageName} ${testCommand}`;
+      // --pull=never: only ever run the local artifact, never fetch a same-named image
+      const runCommand = `docker run --rm --pull=never ${assertShellSafe(image, 'image')} ${testCommand}`;
 
       const { stdout, stderr } = await execPromise(runCommand, {
         maxBuffer: 1024 * 1024 * 10, // 10MB buffer
@@ -212,8 +288,11 @@ CMD ${JSON.stringify(cmdForDockerfile)}
       // make `docker run --name` fail. Replace it to keep deploys idempotent.
       await this.removeContainerIfExists(containerName);
 
-      // Run detached and publish a specific host port to container port
-      const runCmd = `docker run -d --name ${containerName} -p ${hostPort}:${containerPort} ${imageName}`;
+      // Run detached and publish a specific host port to container port.
+      // --pull=never: only ever run the local artifact, never fetch a same-named image
+      const runCmd =
+        `docker run -d --pull=never --name ${assertShellSafe(containerName, 'container name')} ` +
+        `-p ${hostPort}:${containerPort} ${assertShellSafe(imageName, 'image')}`;
       const { stdout: runOut } = await execPromise(runCmd);
       const containerId = runOut.trim();
 

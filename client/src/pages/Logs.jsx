@@ -87,30 +87,11 @@ function Logs() {
     setDeploying(true);
     deployingRef.current = true;
     setDeployMessage('');
-    setDeployProgress('Initiating deployment...');
+    // Deploys reuse the tested image: no clone, no build, just start a container
+    setDeployProgress('Starting container from the tested image...');
 
     // Switch to fast polling so the pipeline UI updates in real-time
     startPolling(true);
-
-    // Simulate progress stages while waiting for the API
-    const progressStages = [
-      { msg: 'Cloning repository for deployment...', delay: 3000 },
-      { msg: 'Building Docker image...', delay: 8000 },
-      { msg: 'Starting container...', delay: 5000 },
-    ];
-
-    const progressTimers = [];
-    let cumulativeDelay = 0;
-    for (const stage of progressStages) {
-      cumulativeDelay += stage.delay;
-      const timer = setTimeout(() => {
-        // Only update if we're still deploying
-        if (deployingRef.current) {
-          setDeployProgress(stage.msg);
-        }
-      }, cumulativeDelay);
-      progressTimers.push(timer);
-    }
 
     try {
       const result = await triggerDeploy(id);
@@ -126,8 +107,6 @@ function Logs() {
     } finally {
       setDeploying(false);
       deployingRef.current = false;
-      // Clear progress timers
-      progressTimers.forEach(clearTimeout);
 
       // Downgrade polling now that deploy finished
       const latestBuild = buildRef.current;
@@ -208,6 +187,10 @@ function Logs() {
     );
   }
 
+  // Only a tested, kept image can be deployed
+  const artifact = build.artifact;
+  const canDeploy = artifact?.status === 'available';
+
   return (
     <div className="logs-page">
       <div className="logs-header-section">
@@ -235,6 +218,20 @@ function Logs() {
             {build.repoUrl}
           </a>
         </div>
+        {build.commitSha && (
+          <div className="info-row">
+            <span className="info-label">Commit:</span>
+            <a
+              href={`${build.repoUrl.replace(/(\.git)?\/?$/, '')}/commit/${build.commitSha}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="info-link"
+            >
+              {build.commitSha.slice(0, 7)}
+            </a>
+            {build.branch && <span className="info-value"> on {build.branch}</span>}
+          </div>
+        )}
         <div className="info-row">
           <span className="info-label">Started:</span>
           <span className="info-value">{formatDate(build.createdAt)}</span>
@@ -272,15 +269,50 @@ function Logs() {
         )}
       </div>
 
+      {artifact && artifact.imageRef && (
+        <div className="build-info-card artifact-card">
+          <h3 className="card-title">📦 Artifact</h3>
+          <div className="info-row">
+            <span className="info-label">Status:</span>
+            <span className={`artifact-status artifact-${artifact.status}`}>{artifact.status}</span>
+          </div>
+          <div className="info-row">
+            <span className="info-label">Image:</span>
+            <code className="info-value">{artifact.imageRef}</code>
+          </div>
+          {artifact.imageId && (
+            <div className="info-row">
+              <span className="info-label">Image ID:</span>
+              <code className="info-value" title={artifact.imageId}>
+                {artifact.imageId.replace('sha256:', '').slice(0, 12)}
+              </code>
+              {artifact.sizeBytes && (
+                <span className="info-value"> · {(artifact.sizeBytes / 1e6).toFixed(0)} MB</span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {build.status === 'success' && (
         <div className="deploy-section">
-          <button 
-            onClick={handleDeploy} 
-            disabled={deploying}
+          <button
+            onClick={handleDeploy}
+            disabled={deploying || !canDeploy}
             className="deploy-btn"
           >
-            {deploying ? '🔄 Deploying...' : '🚀 Deploy to Platform'}
+            {deploying
+              ? '🔄 Deploying...'
+              : build.deployInfo?.containerId
+                ? '🚀 Redeploy'
+                : '🚀 Deploy to Platform'}
           </button>
+          {!canDeploy && (
+            <div className="deploy-note">
+              No deployable artifact (status: {artifact?.status || 'none'}). Start a new build of
+              this repository to deploy it. Deploys never rebuild code.
+            </div>
+          )}
           {/* If container exists but URL missing, allow refresh */}
           {build.deployInfo && build.deployInfo.containerId && !build.deployInfo.url && (
             <button onClick={handleRefreshDeployInfo} disabled={deploying} className="deploy-btn refresh">

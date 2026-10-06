@@ -8,10 +8,11 @@ const apiClient = axios.create({
   timeout: 15000, // 15s default
 });
 
-// Separate instance for long-running operations (deploy)
+// Separate instance for deploys: they only start a container from an existing
+// image (no clone/build), but Docker can be slow to start one under load
 const longRunningClient = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 300000, // 5 minutes for deploy operations
+  timeout: 60000, // 60s
 });
 
 // Normalise failures to { error: string }, preferring the API's own message.
@@ -52,7 +53,7 @@ export const getBuildById = async (buildId) => {
   }
 };
 
-// Trigger deployment (long-running — clones, builds image, starts container)
+// Trigger deployment: runs the build's tested artifact image (never rebuilds)
 export const triggerDeploy = async (buildId) => {
   try {
     const response = await longRunningClient.post('/deployments', { buildId });

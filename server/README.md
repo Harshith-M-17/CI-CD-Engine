@@ -1,8 +1,9 @@
 # DeployForge — API (NestJS)
 
 Backend for DeployForge, a self-hosted CI/CD and application deployment platform.
-It clones a public GitHub repository, builds a Docker image, runs the repo's tests
-inside that image, and can deploy a successful build as a local container.
+It clones a public GitHub repository, builds a Docker image **once**, runs the repo's
+tests inside that exact image, keeps it as the build's **artifact**, and deploys that
+same image as a local container — deploys never rebuild.
 
 ## Architecture
 
@@ -22,15 +23,33 @@ src/
 │   ├── deployments.service.ts
 │   └── dto/
 └── common/                     # Global module shared by builds + deployments
-    ├── enums/                  # BuildStatus, BuildStepStatus
+    ├── enums/                  # BuildStatus, BuildStepStatus, ArtifactStatus
     ├── pipes/                  # ParseObjectIdPipe (400 for malformed ids)
-    ├── utils/with-timeout.ts
+    ├── utils/                  # withTimeout, image naming
     └── services/
         ├── git.service.ts      # simple-git shallow clone into temp-builds/
         └── docker.service.ts   # Docker CLI: build, test, run, cleanup
 ```
 
 Pipeline step states: `pending` (not started) → `running` → `success` | `failure` | `skipped`.
+
+## Artifacts (build once, deploy many)
+
+```
+build:  clone → record commit SHA → docker build deployforge/<owner>/<repo>:<sha7>-<buildId>
+        → read image ID (sha256:…) → run tests in that image ID → artifact "available"
+deploy: artifact available? image ID still present? → docker run --pull=never <image ID>
+```
+
+- **Tag** (`imageRef`) is for humans; the content-addressed **image ID** is what tests and
+  deploys use, so the deployed bits are provably the tested bits.
+- Images carry OCI labels: `org.opencontainers.image.source`, `org.opencontainers.image.revision`
+  (commit SHA) and `dev.deployforge.build-id` — see them with `docker image inspect`.
+- Artifact states: `pending` → `available` | `failed`; `available` → `deleted` when pruned or
+  missing. Only `available` artifacts deploy; anything else returns **409** ("start a new build").
+- **Retention:** the newest `ARTIFACT_RETENTION` (default 5) available artifacts per repository
+  are kept; older ones are removed with `docker rmi` (no `--force`), which Docker refuses while a
+  container still uses the image. The retention window is the future rollback window.
 
 Builds run inside the API process. If the server restarts mid-build, the build is
 marked failed on the next startup (a queue + worker replaces this later).
@@ -56,6 +75,7 @@ npm run start:dev      # http://localhost:5017, Swagger at /api/docs
 | `PORT` | no | API port (default 5000; the client's Vite proxy expects 5017) |
 | `MONGO_DB_NAME` | no | Overrides the database in `MONGO_URI` (e2e tests use `deployforge_e2e`) |
 | `BUILD_WORKSPACE_DIR` | no | Where repos are cloned (default `./temp-builds`) |
+| `ARTIFACT_RETENTION` | no | Artifacts kept per repository (default 5) |
 
 ## API
 
@@ -65,7 +85,7 @@ npm run start:dev      # http://localhost:5017, Swagger at /api/docs
 | POST | `/api/builds` | Start a build: `{ "repoUrl": "https://github.com/<owner>/<repo>" }` → 202 + `buildId` |
 | GET | `/api/builds` | Latest 50 builds |
 | GET | `/api/builds/:id` | Build details incl. step logs (400 malformed id, 404 unknown) |
-| POST | `/api/deployments` | Deploy a successful build: `{ "buildId": "..." }` (409 if a deploy is already running) |
+| POST | `/api/deployments` | Deploy a build's tested artifact: `{ "buildId": "..." }` (409 if a deploy is running or there is no available artifact) |
 | GET | `/api/deployments` | Builds that have a deployment URL |
 | POST | `/api/deployments/refresh` | Re-read a deployed container's port mapping |
 
