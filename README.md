@@ -50,4 +50,4 @@ with per-step status and logs; each successful build keeps a tested Docker image
 (artifact) that deploys reuse without rebuilding. Builds and deployments run in a
 separate worker fed by a Redis/BullMQ queue; accounts use JWT; projects build and deploy
 automatically on GitHub push (signed webhooks); build output and status stream live over
-WebSockets. Not yet: environment variables, health checks, rollbacks.
+WebSockets; encrypted env vars and HTTP health checks gate every deploy. Not yet: rollbacks.

@@ -44,6 +44,40 @@ export class BuildSteps {
 
 export const BuildStepsSchema = SchemaFactory.createForClass(BuildSteps);
 
+/** Result of the HTTP health check that decided whether a deployment is running */
+@Schema({ _id: false })
+export class HealthInfo {
+  @ApiPropertyOptional({ enum: ['healthy', 'unhealthy'] })
+  @Prop({ type: String, default: null })
+  status: 'healthy' | 'unhealthy' | null;
+
+  @ApiPropertyOptional({ example: '/health' })
+  @Prop({ type: String, default: null })
+  path: string | null;
+
+  @ApiPropertyOptional()
+  @Prop({ type: Number, default: null })
+  httpStatus: number | null;
+
+  @ApiPropertyOptional()
+  @Prop({ type: Number, default: null })
+  latencyMs: number | null;
+
+  @ApiPropertyOptional()
+  @Prop({ type: Number, default: null })
+  attempts: number | null;
+
+  @ApiPropertyOptional()
+  @Prop({ type: String, default: null })
+  error: string | null;
+
+  @ApiPropertyOptional()
+  @Prop({ type: Date, default: null })
+  checkedAt: Date | null;
+}
+
+export const HealthInfoSchema = SchemaFactory.createForClass(HealthInfo);
+
 @Schema({ _id: false })
 export class DeployInfo {
   @ApiPropertyOptional({ description: 'Deployment URL' })
@@ -73,6 +107,14 @@ export class DeployInfo {
   @ApiPropertyOptional({ description: 'Queue job carrying out the current/last action' })
   @Prop({ type: String, default: null })
   jobId: string | null;
+
+  @ApiPropertyOptional({ type: HealthInfo })
+  @Prop({ type: HealthInfoSchema, default: null })
+  health: HealthInfo | null;
+
+  @ApiPropertyOptional({ description: 'Names (never values) of the env vars the container got' })
+  @Prop({ type: [String], default: undefined })
+  envKeys?: string[];
 
   @ApiPropertyOptional({ description: 'When this deployment was requested (newest request wins)' })
   @Prop({ type: Date, default: null })

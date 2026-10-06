@@ -8,6 +8,7 @@ import { Build, BuildSchema } from '../builds/schemas/build.schema';
 import { Project, ProjectSchema } from '../projects/schemas/project.schema';
 import { DeploymentsService } from '../deployments/deployments.service';
 import { DeploymentSyncService } from '../deployments/deployment-sync.service';
+import { HealthCheckService } from '../deployments/health-check.service';
 import { BuildProcessor } from './build.processor';
 import { DeploymentProcessor } from './deployment.processor';
 import { WorkerBootstrapService } from './worker-bootstrap.service';
@@ -34,6 +35,7 @@ import { EventsPublisherModule } from '../events/events.module';
     BuildProcessor,
     DeploymentProcessor,
     DeploymentSyncService,
+    HealthCheckService,
     // Shared with the API: auto-deploys use the same claim + enqueue path as manual ones
     DeploymentsService,
     WorkerBootstrapService,

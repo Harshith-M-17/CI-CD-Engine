@@ -6,6 +6,25 @@ import { BuildConfigDto } from '../../builds/dto/build-config.dto';
  * A GitHub repository + branch that DeployForge builds and deploys, by hand or
  * automatically on every push (webhook).
  */
+/** One environment variable; the value is AES-256-GCM encrypted (see SecretBoxService) */
+@Schema({ _id: false })
+export class EnvVar {
+  @Prop({ required: true })
+  key: string;
+
+  @Prop({ required: true })
+  value: string;
+
+  /** Secret values are write-only: the API never returns them */
+  @Prop({ default: true })
+  secret: boolean;
+
+  @Prop({ type: Date, default: () => new Date() })
+  updatedAt: Date;
+}
+
+export const EnvVarSchema = SchemaFactory.createForClass(EnvVar);
+
 @Schema({ timestamps: true })
 export class Project extends Document {
   @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true, index: true })
@@ -29,7 +48,19 @@ export class Project extends Document {
   @Prop({ type: Object, default: {} })
   buildConfig: BuildConfigDto;
 
-  /** HMAC key shared with GitHub; shown once, never returned by normal reads */
+  /** Health check endpoint (e.g. /health); null = "/" and any answer below 500 */
+  @Prop({ type: String, default: null })
+  healthCheckPath: string | null;
+
+  /** How long a new container has to become healthy */
+  @Prop({ type: Number, default: 60 })
+  startupTimeoutSeconds: number;
+
+  /** Encrypted; not loaded unless explicitly selected (`+envVars`) */
+  @Prop({ type: [EnvVarSchema], default: [], select: false })
+  envVars: EnvVar[];
+
+  /** HMAC key shared with GitHub; shown once, never returned by normal reads (encrypted) */
   @Prop({ required: true, select: false })
   webhookSecret: string;
 

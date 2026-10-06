@@ -1,5 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { Build } from '../builds/schemas/build.schema';
 import { DeploymentState, TRANSITIONAL_STATES } from '../common/enums/deployment-state.enum';
 import { DockerService } from '../common/services/docker.service';
@@ -17,37 +16,10 @@ export interface ActionOutcome {
  */
 @Injectable()
 export class DeploymentSyncService {
-  /** How long a new container must stay up before it counts as started */
-  private readonly startupGraceMs: number;
-
   constructor(
     private readonly dockerService: DockerService,
-    config: ConfigService,
     private readonly events: EventsPublisher,
-  ) {
-    const configured = Number(config.get('DEPLOY_STARTUP_GRACE_MS'));
-    this.startupGraceMs = Number.isNaN(configured) || configured < 0 ? 3000 : configured;
-  }
-
-  /**
-   * Liveness check: an app that exits right after starting is a failure, not a
-   * success. ("Running" is not "ready": HTTP health checks come in Phase 9.)
-   */
-  async checkStillRunning(containerId: string): Promise<ActionOutcome> {
-    await new Promise((resolve) => setTimeout(resolve, this.startupGraceMs));
-    const state = await this.dockerService.getContainerState(containerId);
-    if (state?.status === 'running') {
-      return { state: DeploymentState.RUNNING, status: 'running', error: null };
-    }
-    const logs = await this.dockerService.getContainerLogs(containerId);
-    return {
-      state: DeploymentState.FAILED,
-      status: state?.status ?? 'missing',
-      error:
-        `The app stopped right after starting (container ${state?.status ?? 'missing'}, ` +
-        `exit code ${state?.exitCode ?? 'unknown'}). Last log lines:\n${logs.trim()}`,
-    };
-  }
+  ) {}
 
   /**
    * Drift detection: make the stored state match what Docker reports, e.g. a

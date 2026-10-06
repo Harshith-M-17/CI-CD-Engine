@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { buildProject, getProject, getProjectBuilds, rotateWebhookSecret, updateProject } from '../api';
 import WebhookSetup from '../components/WebhookSetup';
+import EnvVars from '../components/EnvVars';
+import HealthBadge from '../components/HealthBadge';
 import { useSocketConnected, useUserBuildEvents } from '../realtime';
 import './Projects.css';
 
@@ -18,6 +20,8 @@ function ProjectDetail() {
   const [builds, setBuilds] = useState([]);
   const [webhook, setWebhook] = useState(null);
   const [branch, setBranch] = useState('');
+  const [healthPath, setHealthPath] = useState('');
+  const [startupTimeout, setStartupTimeout] = useState(60);
   const [message, setMessage] = useState('');
 
   const load = useCallback(async () => {
@@ -50,7 +54,11 @@ function ProjectDetail() {
   }, [connected, load]);
 
   useEffect(() => {
-    if (project) setBranch(project.branch);
+    if (project) {
+      setBranch(project.branch);
+      setHealthPath(project.healthCheckPath || '');
+      setStartupTimeout(project.startupTimeoutSeconds || 60);
+    }
   }, [project]);
 
   const run = async (action, success) => {
@@ -82,7 +90,8 @@ function ProjectDetail() {
               {project.liveDeployment.deployInfo.url}
             </a>
           ) : '—'}
-          {project.liveDeployment?.commitSha && <> (commit <code>{project.liveDeployment.commitSha.slice(0, 7)}</code>)</>}
+          {project.liveDeployment?.commitSha && <> (commit <code>{project.liveDeployment.commitSha.slice(0, 7)}</code>)</>}{' '}
+          <HealthBadge health={project.liveDeployment?.deployInfo?.health} />
         </p>
         <div className="project-actions">
           <button onClick={() => run(() => buildProject(id), '✅ Build queued')}>▶️ Build now</button>
@@ -101,6 +110,34 @@ function ProjectDetail() {
         </div>
         {message && <p>{message}</p>}
       </div>
+
+      <div className="build-info-card">
+        <h3>💓 Health check</h3>
+        <p className="muted">
+          After a deploy starts, DeployForge requests this path until it answers. Empty = "/" and any answer
+          below 500; a custom path must answer 2xx/3xx.
+        </p>
+        <div className="project-actions">
+          <span>
+            Path <input value={healthPath} onChange={(e) => setHealthPath(e.target.value)} placeholder="/" size={14} />
+          </span>
+          <span>
+            Startup timeout <input type="number" min={5} max={600} value={startupTimeout} onChange={(e) => setStartupTimeout(Number(e.target.value))} style={{ width: '5rem' }} /> s
+          </span>
+          <button
+            onClick={() =>
+              run(
+                () => updateProject(id, { healthCheckPath: healthPath.trim() || null, startupTimeoutSeconds: startupTimeout }),
+                '✅ Health check saved — applies on the next deploy',
+              )
+            }
+          >
+            Save
+          </button>
+        </div>
+      </div>
+
+      <EnvVars projectId={id} />
 
       <div className="build-info-card">
         <h3>Webhook</h3>

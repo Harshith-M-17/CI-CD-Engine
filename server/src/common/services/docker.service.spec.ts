@@ -1,4 +1,11 @@
-import { appRunArgs, buildImageArgs, ROLE_LABEL, testRunArgs } from './docker.service';
+import * as fs from 'fs';
+import {
+  appRunArgs,
+  buildImageArgs,
+  ROLE_LABEL,
+  testRunArgs,
+  writeEnvFile,
+} from './docker.service';
 
 const limits = { memory: '1g', cpus: '1', pidsLimit: 512 };
 const IMAGE_ID = 'sha256:abc';
@@ -58,14 +65,16 @@ describe('appRunArgs', () => {
     containerPort: 8080,
     buildId: '1',
     limits,
+    envFile: '/tmp/deployforge-env-x/env',
   });
 
   it('runs detached with an init process and no image pulls', () => {
     expect(args).toEqual(expect.arrayContaining(['--detach', '--init', '--pull=never']));
   });
 
-  it('tells the app its port and publishes it on localhost only', () => {
-    expect(args).toContain('PORT=8080');
+  it('passes the environment as a file, never as KEY=value arguments', () => {
+    expect(valueOf(args, '--env-file')).toBe('/tmp/deployforge-env-x/env');
+    expect(args).not.toContain('--env');
     expect(valueOf(args, '--publish')).toBe('127.0.0.1:50000:8080');
   });
 
@@ -73,5 +82,23 @@ describe('appRunArgs', () => {
     expect(valueOf(args, '--cpus')).toBe('1');
     expect(args).toContain(`${ROLE_LABEL}=app`);
     expect(args[args.length - 1]).toBe(IMAGE_ID);
+  });
+});
+
+describe('writeEnvFile', () => {
+  it('writes KEY=value lines readable only by the owner, and removes them', async () => {
+    const file = await writeEnvFile({ PORT: '3000', DATABASE_URL: 'postgres://u:p@db/x?a=b' });
+    expect(fs.readFileSync(file.path, 'utf8')).toBe(
+      'PORT=3000\nDATABASE_URL=postgres://u:p@db/x?a=b\n',
+    );
+    expect(fs.statSync(file.path).mode & 0o777).toBe(0o600);
+    await file.remove();
+    expect(fs.existsSync(file.path)).toBe(false);
+  });
+
+  it('refuses values that would inject extra lines', async () => {
+    await expect(writeEnvFile({ A: 'x\nEVIL=1' })).rejects.toThrow(
+      /Invalid environment variable A/,
+    );
   });
 });

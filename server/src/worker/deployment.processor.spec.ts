@@ -1,32 +1,74 @@
+import { randomBytes } from 'crypto';
 import { UnrecoverableError } from 'bullmq';
 import { DeploymentProcessor } from './deployment.processor';
 import { DeploymentSyncService } from '../deployments/deployment-sync.service';
+import { SecretBoxService } from '../common/crypto/secret-box.service';
+import { envContext } from '../projects/projects.service';
+
+const BUILD_ID = '6ac48e22dda317540b5ba49e';
+const PROJECT_ID = '6ac48e22dda317540b5ba111';
+const IMAGE_ID = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
+const IMAGE_REF = `deployforge/owner/repo:abc1234-${BUILD_ID}`;
+const JOB_ID = `${BUILD_ID}-deploy-1`;
+const DB_URL = 'postgres://app:hunter2-very-secret@db:5432/app';
+
+const secretBox = new SecretBoxService({
+  getOrThrow: () => randomBytes(32).toString('base64'),
+} as never);
+const project = {
+  id: PROJECT_ID,
+  healthCheckPath: '/health',
+  startupTimeoutSeconds: 30,
+  envVars: [
+    {
+      key: 'DATABASE_URL',
+      value: secretBox.encrypt(DB_URL, envContext(PROJECT_ID, 'DATABASE_URL')),
+      secret: true,
+    },
+    {
+      key: 'LOG_LEVEL',
+      value: secretBox.encrypt('debug', envContext(PROJECT_ID, 'LOG_LEVEL')),
+      secret: false,
+    },
+  ],
+};
 
 const events = {
   publishBuild: jest.fn(),
   logStream: () => ({ write: () => undefined, flush: async () => undefined }),
 };
 
-const BUILD_ID = '6ac48e22dda317540b5ba49e';
-const IMAGE_ID = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
-const IMAGE_REF = `deployforge/owner/repo:abc1234-${BUILD_ID}`;
-const JOB_ID = `${BUILD_ID}-deploy-1`;
-
-const claimedBuild = (deployInfo: Record<string, unknown> = {}) => ({
+const claimedBuild = (deployInfo: Record<string, unknown> = {}, withProject = true) => ({
   id: BUILD_ID,
+  _id: BUILD_ID,
+  project: withProject ? PROJECT_ID : null,
   commitSha: 'abc1234def',
   logs: '',
   artifact: { status: 'available', imageRef: IMAGE_REF, imageId: IMAGE_ID },
   config: { containerPort: 8080 },
   steps: { deploy: { status: 'running', logs: '' } },
-  deployInfo: { state: 'created', jobId: JOB_ID, containerId: null, ...deployInfo },
+  deployInfo: { state: 'created', jobId: JOB_ID, containerId: null, ...deployInfo } as Record<
+    string,
+    any
+  >,
   save: jest.fn().mockResolvedValue(undefined),
 });
 
 const job = (action: string, id = JOB_ID) => ({ id, data: { buildId: BUILD_ID, action } }) as never;
+const healthy = {
+  healthy: true,
+  path: '/health',
+  httpStatus: 200,
+  latencyMs: 12,
+  attempts: 3,
+  error: null,
+  exited: false,
+};
 
 describe('DeploymentProcessor (worker)', () => {
   const buildModel = { findById: jest.fn(), find: jest.fn() };
+  const projectModel = { findById: jest.fn() };
+  const health = { waitUntilHealthy: jest.fn() };
   const docker = {
     isDockerAvailable: jest.fn(),
     inspectImage: jest.fn(),
@@ -34,6 +76,7 @@ describe('DeploymentProcessor (worker)', () => {
     getContainerState: jest.fn(),
     getContainerLogs: jest.fn(),
     buildImage: jest.fn(),
+    stopContainer: jest.fn(),
     removeContainerIfExists: jest.fn(),
   };
   let processor: DeploymentProcessor;
@@ -41,44 +84,103 @@ describe('DeploymentProcessor (worker)', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     docker.isDockerAvailable.mockResolvedValue(true);
-    const sync = new DeploymentSyncService(
-      docker as never,
-      { get: () => '0' } as never,
-      events as never,
-    );
-    processor = new DeploymentProcessor(
-      buildModel as never,
-      docker as never,
-      sync,
-      events as never,
-    );
-  });
-
-  it('runs the tested image ID and never builds an image', async () => {
-    const build = claimedBuild();
-    buildModel.findById.mockResolvedValue(build);
     docker.inspectImage.mockResolvedValue({ id: IMAGE_ID, sizeBytes: 1 });
     docker.runContainer.mockResolvedValue({
-      containerId: 'c1',
+      containerId: 'c-new',
       hostPort: '50000',
       url: 'http://localhost:50000',
       portMappings: '',
     });
-    docker.getContainerState.mockResolvedValue({ status: 'running', exitCode: 0 });
+    docker.stopContainer.mockResolvedValue(undefined);
+    projectModel.findById.mockReturnValue({ select: jest.fn().mockResolvedValue(project) });
+    buildModel.find.mockResolvedValue([]);
+    const sync = new DeploymentSyncService(docker as never, events as never);
+    processor = new DeploymentProcessor(
+      buildModel as never,
+      projectModel as never,
+      docker as never,
+      sync,
+      events as never,
+      health as never,
+      secretBox,
+    );
+  });
+
+  it('runs the tested image with decrypted env vars, and is running only once healthy', async () => {
+    const build = claimedBuild();
+    buildModel.findById.mockResolvedValue(build);
+    health.waitUntilHealthy.mockResolvedValue(healthy);
 
     await processor.process(job('deploy'));
 
-    expect(docker.runContainer).toHaveBeenCalledWith({
-      image: IMAGE_ID,
-      containerName: `platform-${BUILD_ID}`,
-      containerPort: 8080,
-      buildId: BUILD_ID,
-    });
+    expect(docker.runContainer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        image: IMAGE_ID,
+        containerPort: 8080,
+        env: { DATABASE_URL: DB_URL, LOG_LEVEL: 'debug' },
+      }),
+    );
     expect(docker.buildImage).not.toHaveBeenCalled();
-    expect(build.steps.deploy.status).toBe('success');
-    expect(build.deployInfo).toMatchObject({ state: 'running', imageId: IMAGE_ID, jobId: JOB_ID });
-    // every state change is pushed to browsers: starting, then running
-    expect(events.publishBuild).toHaveBeenCalledWith(build);
+    expect(health.waitUntilHealthy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        baseUrl: 'http://127.0.0.1:50000',
+        path: '/health',
+        timeoutMs: 30_000,
+      }),
+    );
+    expect(build.deployInfo).toMatchObject({
+      state: 'running',
+      envKeys: ['DATABASE_URL', 'LOG_LEVEL'], // names only
+      health: { status: 'healthy', httpStatus: 200 },
+    });
+    expect(JSON.stringify(build.deployInfo)).not.toContain('hunter2');
+    expect(events.publishBuild).toHaveBeenCalled();
+  });
+
+  it('fails an unhealthy deploy, stops the container, and masks secrets in the output', async () => {
+    const build = claimedBuild();
+    buildModel.findById.mockResolvedValue(build);
+    health.waitUntilHealthy.mockResolvedValue({
+      ...healthy,
+      healthy: false,
+      httpStatus: null,
+      error: 'not healthy within 30s (last: ECONNREFUSED)',
+    });
+    docker.getContainerLogs.mockResolvedValue(`Error: cannot connect to ${DB_URL}`);
+
+    await expect(processor.process(job('deploy'))).rejects.toThrow(UnrecoverableError);
+
+    expect(docker.stopContainer).toHaveBeenCalledWith('c-new', 5);
+    expect(build.deployInfo).toMatchObject({ state: 'failed', health: { status: 'unhealthy' } });
+    expect(build.deployInfo.error).toContain('Error: cannot connect to [secret]'); // the whole value is the secret
+    expect(build.logs).not.toContain('hunter2');
+  });
+
+  it('does not stop a container that already exited', async () => {
+    buildModel.findById.mockResolvedValue(claimedBuild());
+    health.waitUntilHealthy.mockResolvedValue({
+      ...healthy,
+      healthy: false,
+      exited: true,
+      error: 'the container exited (exit code 1)',
+    });
+    docker.getContainerLogs.mockResolvedValue('Error: Cannot find module "x"');
+
+    await expect(processor.process(job('deploy'))).rejects.toThrow(/Cannot find module/);
+    expect(docker.stopContainer).not.toHaveBeenCalled();
+  });
+
+  it('uses defaults for builds without a project', async () => {
+    const build = claimedBuild({}, false);
+    buildModel.findById.mockResolvedValue(build);
+    health.waitUntilHealthy.mockResolvedValue({ ...healthy, path: '/' });
+
+    await processor.process(job('deploy'));
+
+    expect(docker.runContainer).toHaveBeenCalledWith(expect.objectContaining({ env: {} }));
+    expect(health.waitUntilHealthy).toHaveBeenCalledWith(
+      expect.objectContaining({ path: null, timeoutMs: 60_000 }),
+    );
   });
 
   it('fails (without retry or rebuild) when the artifact image is gone', async () => {
@@ -88,32 +190,11 @@ describe('DeploymentProcessor (worker)', () => {
 
     await expect(processor.process(job('deploy'))).rejects.toThrow(UnrecoverableError);
     expect(docker.runContainer).not.toHaveBeenCalled();
-    expect(docker.buildImage).not.toHaveBeenCalled();
     expect(build.artifact.status).toBe('deleted');
-    expect(build.deployInfo.state).toBe('failed');
-  });
-
-  it('fails the deploy when the app exits right after starting', async () => {
-    const build = claimedBuild();
-    buildModel.findById.mockResolvedValue(build);
-    docker.inspectImage.mockResolvedValue({ id: IMAGE_ID, sizeBytes: 1 });
-    docker.runContainer.mockResolvedValue({
-      containerId: 'c1',
-      hostPort: '1',
-      url: 'u',
-      portMappings: '',
-    });
-    docker.getContainerState.mockResolvedValue({ status: 'exited', exitCode: 1 });
-    docker.getContainerLogs.mockResolvedValue('Error: Cannot find module "x"');
-
-    await expect(processor.process(job('deploy'))).rejects.toThrow(/Cannot find module/);
-    expect(build.steps.deploy.status).toBe('failure');
-    expect(build.deployInfo).toMatchObject({ state: 'failed', status: 'exited' });
   });
 
   it('ignores a stale job that is not the one recorded by the claim', async () => {
     buildModel.findById.mockResolvedValue(claimedBuild({ jobId: 'a-newer-job' }));
-
     await processor.process(job('deploy'));
     expect(docker.runContainer).not.toHaveBeenCalled();
   });
@@ -130,20 +211,6 @@ describe('DeploymentProcessor (worker)', () => {
   });
 
   describe('one live deployment per project', () => {
-    const project = 'p1';
-    const runningNew = () => {
-      const build = claimedBuild({ requestedAt: new Date(2000) });
-      Object.assign(build, { project, _id: 'b-new' });
-      docker.inspectImage.mockResolvedValue({ id: IMAGE_ID, sizeBytes: 1 });
-      docker.runContainer.mockResolvedValue({
-        containerId: 'c-new',
-        hostPort: '1',
-        url: 'u',
-        portMappings: '',
-      });
-      docker.getContainerState.mockResolvedValue({ status: 'running', exitCode: 0 });
-      return build;
-    };
     const other = (state: string, requestedAt: number) => ({
       id: `b-${requestedAt}`,
       logs: '',
@@ -151,8 +218,10 @@ describe('DeploymentProcessor (worker)', () => {
       save: jest.fn().mockResolvedValue(undefined),
     });
 
-    it('retires the previous deployment only after the new one is running', async () => {
-      const build = runningNew();
+    beforeEach(() => health.waitUntilHealthy.mockResolvedValue(healthy));
+
+    it('retires the previous deployment only after the new one is healthy', async () => {
+      const build = claimedBuild({ requestedAt: new Date(2000) });
       const old = other('running', 1000);
       buildModel.findById.mockResolvedValue(build);
       buildModel.find.mockResolvedValue([old]);
@@ -165,7 +234,7 @@ describe('DeploymentProcessor (worker)', () => {
     });
 
     it('steps aside when a newer deploy of the project was requested', async () => {
-      const build = runningNew();
+      const build = claimedBuild({ requestedAt: new Date(2000) });
       buildModel.findById.mockResolvedValue(build);
       buildModel.find.mockResolvedValue([other('starting', 3000)]);
 

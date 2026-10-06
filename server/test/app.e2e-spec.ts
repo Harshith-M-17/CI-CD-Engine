@@ -5,7 +5,7 @@ import { getModelToken } from '@nestjs/mongoose';
 import { getQueueToken } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { BUILD_QUEUE } from './../src/queue/queue.constants';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import request from 'supertest';
 import { io, Socket } from 'socket.io-client';
 import { EventsPublisher } from './../src/events/events.publisher';
@@ -331,6 +331,86 @@ describe('DeployForge API (e2e)', () => {
       });
       const list = await asAlice(request(http).get(`/api/builds?project=${projectId}`)).expect(200);
       expect(list.body.builds.map((b) => b._id)).toContain(res.body.buildId);
+    });
+
+    it('stores the webhook secret encrypted (and signatures still verify)', async () => {
+      const raw = await app
+        .get<Model<Project>>(getModelToken(Project.name))
+        .collection.findOne({ _id: new Types.ObjectId(projectId) });
+      expect(raw.webhookSecret.startsWith('v1:')).toBe(true);
+      expect(raw.webhookSecret).not.toContain(secret);
+      await deliver('ping', {}).expect(202); // signed with the plaintext secret GitHub knows
+    });
+
+    describe('environment variables', () => {
+      const env = (key: string) => `/api/projects/${projectId}/env/${key}`;
+
+      it('never returns secret values, and stores only ciphertext', async () => {
+        await asAlice(request(http).put(env('DATABASE_URL')))
+          .send({ value: 'postgres://u:hunter2@db/app', secret: true })
+          .expect(200);
+        const res = await asAlice(request(http).put(env('LOG_LEVEL')))
+          .send({ value: 'debug', secret: false })
+          .expect(200);
+
+        expect(res.body.env).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ key: 'DATABASE_URL', secret: true, value: null }),
+            expect.objectContaining({ key: 'LOG_LEVEL', secret: false, value: 'debug' }),
+          ]),
+        );
+        const everything = JSON.stringify([
+          res.body,
+          (await asAlice(request(http).get(`/api/projects/${projectId}`))).body,
+          (await asAlice(request(http).get('/api/projects'))).body,
+        ]);
+        expect(everything).not.toContain('hunter2');
+
+        const raw = await app
+          .get<Model<Project>>(getModelToken(Project.name))
+          .collection.findOne({ _id: new Types.ObjectId(projectId) });
+        expect(JSON.stringify(raw.envVars)).not.toContain('hunter2');
+        expect(raw.envVars.every((v) => v.value.startsWith('v1:'))).toBe(true);
+      });
+
+      it('replaces a value in place and deletes', async () => {
+        await asAlice(request(http).put(env('LOG_LEVEL')))
+          .send({ value: 'info', secret: false })
+          .expect(200);
+        const res = await asAlice(request(http).delete(env('DATABASE_URL'))).expect(200);
+        expect(res.body.env).toEqual([
+          expect.objectContaining({ key: 'LOG_LEVEL', value: 'info' }),
+        ]);
+      });
+
+      it.each([
+        ['1BAD', { value: 'x' }],
+        ['PORT', { value: '9999' }],
+        ['MULTI', { value: 'line1\nINJECTED=1' }],
+      ])('rejects %s', async (key, body) => {
+        await asAlice(request(http).put(env(key)))
+          .send(body)
+          .expect(400);
+      });
+
+      it("hides a project's variables from other users", async () => {
+        await asBob(request(http).get(`/api/projects/${projectId}/env`)).expect(404);
+        await asBob(request(http).put(env('X')))
+          .send({ value: 'y' })
+          .expect(404);
+      });
+
+      it('validates health check settings', async () => {
+        await asAlice(request(http).patch(`/api/projects/${projectId}`))
+          .send({ healthCheckPath: '/health', startupTimeoutSeconds: 30 })
+          .expect(200);
+        await asAlice(request(http).patch(`/api/projects/${projectId}`))
+          .send({ healthCheckPath: 'health' })
+          .expect(400);
+        await asAlice(request(http).patch(`/api/projects/${projectId}`))
+          .send({ startupTimeoutSeconds: 1 })
+          .expect(400);
+      });
     });
 
     it('deduplicates: same commit → skipped, same delivery ID → duplicate', async () => {

@@ -39,11 +39,7 @@ describe('DeploymentsService (API: claim + enqueue)', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
-    const sync = new DeploymentSyncService(
-      docker as never,
-      { get: () => '0' } as never,
-      events as never,
-    );
+    const sync = new DeploymentSyncService(docker as never, events as never);
     service = new DeploymentsService(
       buildModel as never,
       queue as never,

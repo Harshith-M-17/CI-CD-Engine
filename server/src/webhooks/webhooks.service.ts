@@ -12,6 +12,8 @@ import { Build } from '../builds/schemas/build.schema';
 import { BuildsService } from '../builds/builds.service';
 import { BuildStatus } from '../common/enums/build-status.enum';
 import { normalizeRepoUrl, verifyGithubSignature } from './github-signature';
+import { SecretBoxService } from '../common/crypto/secret-box.service';
+import { webhookContext } from '../projects/projects.service';
 
 const COMMIT_SHA = /^[0-9a-f]{40}$/;
 
@@ -38,7 +40,20 @@ export class WebhooksService {
     @InjectModel(Project.name) private readonly projectModel: Model<Project>,
     @InjectModel(Build.name) private readonly buildModel: Model<Build>,
     private readonly buildsService: BuildsService,
+    private readonly secretBox: SecretBoxService,
   ) {}
+
+  /** Stored encrypted; secrets from before encryption are migrated at API startup */
+  private webhookSecret(project: Project): string | undefined {
+    const stored = project.webhookSecret;
+    try {
+      return this.secretBox.isEncrypted(stored)
+        ? this.secretBox.decrypt(stored, webhookContext(project.id))
+        : stored;
+    } catch {
+      return undefined; // undecryptable (e.g. wrong key): treat as a bad signature
+    }
+  }
 
   async handleGithub(projectId: string, delivery: GithubDelivery) {
     if (!delivery.contentType?.includes('application/json')) {
@@ -52,7 +67,7 @@ export class WebhooksService {
       : null;
     if (
       !project ||
-      !verifyGithubSignature(project.webhookSecret, delivery.rawBody, delivery.signature)
+      !verifyGithubSignature(this.webhookSecret(project), delivery.rawBody, delivery.signature)
     ) {
       this.logger.warn(`Rejected webhook for ${projectId}: bad signature or unknown project`);
       throw new UnauthorizedException('Invalid signature');

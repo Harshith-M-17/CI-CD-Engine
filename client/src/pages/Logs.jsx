@@ -4,7 +4,9 @@ import BuildLogs from '../components/BuildLogs';
 import Pipeline from '../components/Pipeline';
 import { getBuildById, triggerDeploy, refreshDeployInfo } from '../api';
 import { useBuildStream, useSocketConnected } from '../realtime';
+import HealthBadge from '../components/HealthBadge';
 import './Logs.css';
+import './Projects.css';
 
 const FALLBACK_POLL_MS = 30000; // only while the live connection is down
 const MAX_LIVE_LOG = 200_000; // characters of streamed output kept in memory
@@ -16,7 +18,7 @@ const isActive = (b) => {
     b.status === 'queued' ||
     b.status === 'in-progress' ||
     b.steps?.deploy?.status === 'running' ||
-    ['created', 'starting', 'stopping'].includes(b.deployInfo?.state)
+    ['created', 'starting', 'health-checking', 'stopping'].includes(b.deployInfo?.state)
   );
 };
 
@@ -238,6 +240,13 @@ function Logs() {
                 </span>
               )}
             </span>
+          </div>
+        )}
+
+        {build.deployInfo?.health?.status && (
+          <div className="info-row">
+            <span className="info-label">Health:</span>
+            <HealthBadge health={build.deployInfo.health} />
           </div>
         )}
 

@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { deleteDeployment, deploymentAction } from '../api';
+import HealthBadge from './HealthBadge';
 import './DeploymentCard.css';
+import '../pages/Projects.css';
 
 // Which buttons make sense in each state (mirrors the server's state machine)
 const ACTIONS_BY_STATE = {
@@ -53,6 +55,7 @@ function DeploymentCard({ deployment, onChanged }) {
           {deployInfo.commitSha && <> (commit <code>{deployInfo.commitSha.slice(0, 7)}</code>)</>}
         </p>
       )}
+      <p><HealthBadge health={deployInfo.health} /></p>
       {deployInfo.error && state !== 'running' && <p className="deployment-error">{deployInfo.error.split('\n')[0]}</p>}
       {error && <p className="deployment-error">{error.split('\n')[0]}</p>}
       <div className="deployment-actions">

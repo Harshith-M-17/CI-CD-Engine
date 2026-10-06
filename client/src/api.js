@@ -207,3 +207,10 @@ export const buildProject = (id) =>
   call(() => apiClient.post(`/projects/${id}/builds`), 'Failed to start build');
 export const getProjectBuilds = (id) =>
   call(() => apiClient.get('/builds', { params: { project: id } }), 'Failed to load builds');
+
+// --- Project environment variables (secret values are write-only) ----------
+export const getProjectEnv = (id) => call(() => apiClient.get(`/projects/${id}/env`), 'Failed to load variables');
+export const setProjectEnv = (id, key, value, secret) =>
+  call(() => apiClient.put(`/projects/${id}/env/${encodeURIComponent(key)}`, { value, secret }), 'Failed to save variable');
+export const deleteProjectEnv = (id, key) =>
+  call(() => apiClient.delete(`/projects/${id}/env/${encodeURIComponent(key)}`), 'Failed to delete variable');

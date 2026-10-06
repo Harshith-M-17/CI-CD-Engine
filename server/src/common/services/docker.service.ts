@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import * as fs from 'fs';
 import * as net from 'net';
+import * as os from 'os';
 import * as path from 'path';
 import { CommandError, runCommand } from '../utils/run-command';
 
@@ -109,6 +111,8 @@ export function appRunArgs(options: {
   containerPort: number;
   buildId: string;
   limits: ResourceLimits;
+  /** File holding the container's environment (values never appear in argv) */
+  envFile: string;
 }): string[] {
   return [
     'run',
@@ -119,15 +123,33 @@ export function appRunArgs(options: {
     options.containerName,
     ...labelArgs({ [ROLE_LABEL]: 'app', 'dev.deployforge.build-id': options.buildId }),
     ...limitArgs(options.limits),
-    // The app is told which port to listen on, so it always matches the published port
-    '--env',
-    `PORT=${options.containerPort}`,
-    '--env',
-    'NODE_ENV=production',
+    // PORT, NODE_ENV and the project's variables. A file, not `--env KEY=value`:
+    // command-line arguments are visible to every user on the host via `ps`.
+    '--env-file',
+    options.envFile,
     '--publish',
     `${BIND_ADDRESS}:${options.hostPort}:${options.containerPort}`,
     options.image,
   ];
+}
+
+/**
+ * Write `KEY=value` lines to a private temp file (directory 0700, file 0600) for
+ * `docker run --env-file`. Values must be single-line (validated on input too).
+ */
+export async function writeEnvFile(env: Record<string, string>) {
+  for (const [key, value] of Object.entries(env)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || /[\r\n\0]/.test(value)) {
+      throw new Error(`Invalid environment variable ${key}`);
+    }
+  }
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'deployforge-env-'));
+  const file = path.join(dir, 'env');
+  const content = Object.entries(env)
+    .map(([key, value]) => `${key}=${value}\n`)
+    .join('');
+  await fs.promises.writeFile(file, content, { mode: 0o600 });
+  return { path: file, remove: () => fs.promises.rm(dir, { recursive: true, force: true }) };
 }
 
 /** Error with the tail of the command output, so build/test logs show the real reason */
@@ -292,6 +314,8 @@ export class DockerService {
     containerName: string;
     containerPort: number;
     buildId: string;
+    /** Extra environment (project variables); PORT is always set by the platform */
+    env?: Record<string, string>;
   }): Promise<ContainerInfo> {
     const { image, containerName, containerPort } = options;
     this.logger.log(
@@ -303,16 +327,21 @@ export class DockerService {
     await this.removeContainerIfExists(containerName);
 
     const hostPort = await this.getFreePort();
+    // The app is told which port to listen on, so it always matches the published port
+    const env = { NODE_ENV: 'production', ...options.env, PORT: String(containerPort) };
+    const envFile = await writeEnvFile(env);
     let containerId: string;
     try {
       const { stdout } = await runCommand(
         'docker',
-        appRunArgs({ ...options, hostPort, limits: this.limits }),
+        appRunArgs({ ...options, hostPort, limits: this.limits, envFile: envFile.path }),
         { timeoutMs: 60000 },
       );
       containerId = stdout.trim();
     } catch (error) {
       throw failure('Failed to start container', error);
+    } finally {
+      await envFile.remove(); // Docker has copied the values into the container's config
     }
 
     const { portMappings } = await this.inspectContainerPorts(containerId);

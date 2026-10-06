@@ -74,6 +74,20 @@ React → API (main.ts) ── save build {queued} / claim deploy state ──�
   sweeps leftover clone folders and test containers, then starts consuming.
 - If Redis is down the API answers 503 within 5 s instead of hanging.
 
+## Environment variables and health checks
+
+- Project variables: `PUT /api/projects/:id/env/:KEY {value, secret}` / `DELETE`. Values are
+  AES-256-GCM encrypted at rest (key `DATA_ENCRYPTION_KEY`, context `<project>:env:<KEY>`);
+  secret ones are never returned (`value: null`). `PORT` is reserved.
+- At deploy time the worker decrypts them (they never travel through Redis) and passes them with
+  `docker run --env-file` (a 0600 temp file, deleted right after) — not `-e KEY=value`, which `ps`
+  would show. Deployments record the variable names they received (`deployInfo.envKeys`).
+- Container output saved on failure has every secret value replaced by `[secret]`.
+- Health check (deploy, start, restart): state `health-checking`, then `GET <path>` every second
+  until `startupTimeoutSeconds` (default 60). Custom path → must answer 2xx/3xx; default `/` →
+  any answer below 500. A container that exits fails at once. Unhealthy → `failed`, container
+  stopped, and the project's previous deployment keeps serving. Result in `deployInfo.health`.
+
 ## Real-time updates (Socket.IO)
 
 ```
@@ -141,6 +155,7 @@ npm run start:worker:dev     # worker (second terminal); restarts when the API r
 |---|---|---|
 | `MONGO_URI` | yes | MongoDB connection string, including the database name |
 | `JWT_ACCESS_SECRET` | yes | Signs access tokens; at least 32 random characters |
+| `DATA_ENCRYPTION_KEY` | yes | 32 random bytes (base64); encrypts env vars and webhook secrets |
 | `REDIS_URL` | no | Redis for the job queues (default `redis://localhost:6379`) |
 | `PUBLIC_URL` | no | Base URL GitHub uses for webhooks (default `http://localhost:5017`) |
 | `BUILD_CONCURRENCY` / `DEPLOY_CONCURRENCY` | no | Jobs one worker runs at once (default 2 / 4) |
@@ -150,7 +165,6 @@ npm run start:worker:dev     # worker (second terminal); restarts when the API r
 | `ARTIFACT_RETENTION` | no | Artifacts kept per repository (default 5) |
 | `CLONE_TIMEOUT_MS` / `BUILD_TIMEOUT_MS` / `TEST_TIMEOUT_MS` | no | Step limits; the process is killed when exceeded |
 | `CONTAINER_MEMORY` / `CONTAINER_CPUS` | no | Caps for test and app containers (default `1g` / `1`) |
-| `DEPLOY_STARTUP_GRACE_MS` | no | Container must still be running after this long (default 3000) |
 
 ## API
 
@@ -165,7 +179,8 @@ npm run start:worker:dev     # worker (second terminal); restarts when the API r
 | GET | `/api/builds/:id` | Build details incl. step logs (400 malformed id, 404 unknown) |
 | POST | `/api/deployments` | Deploy a build's tested artifact: `{ "buildId": "..." }` (409 if a deploy is running or there is no available artifact) |
 | POST/GET | `/api/projects` | Create (returns webhook secret once) / list projects |
-| GET/PATCH | `/api/projects/:id` | Project details / change branch, auto-deploy, settings |
+| GET/PATCH | `/api/projects/:id` | Project details / change branch, auto-deploy, build + health settings |
+| GET/PUT/DELETE | `/api/projects/:id/env[/:KEY]` | Environment variables (secret values write-only) |
 | POST | `/api/projects/:id/builds` | Build the branch tip now |
 | POST | `/api/projects/:id/webhook-secret` | Rotate the webhook secret |
 | POST | `/api/webhooks/github/:projectId` | GitHub push webhook (public, signature-checked) |
