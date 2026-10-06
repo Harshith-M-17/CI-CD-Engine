@@ -1,9 +1,12 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import BuildLogs from '../components/BuildLogs';
 import Pipeline from '../components/Pipeline';
-import { getBuildById, triggerDeploy } from '../api';
+import { getBuildById, triggerDeploy, refreshDeployInfo } from '../api';
 import './Logs.css';
+
+const POLL_FAST = 2000;   // 2s while build/deploy is active
+const POLL_SLOW = 10000;  // 10s once settled
 
 function Logs() {
   const { id } = useParams();
@@ -13,43 +16,141 @@ function Logs() {
   const [error, setError] = useState('');
   const [deploying, setDeploying] = useState(false);
   const [deployMessage, setDeployMessage] = useState('');
+  const [deployProgress, setDeployProgress] = useState('');
 
-  const fetchBuildDetails = async () => {
+  // Refs to avoid stale closures and interval stacking
+  const intervalRef = useRef(null);
+  const buildRef = useRef(null);
+  const deployingRef = useRef(false);
+
+  const isActive = useCallback((b) => {
+    if (!b) return false;
+    // Build still running
+    if (b.status === 'in-progress') return true;
+    // Deploy step currently in progress
+    if (b.steps?.deploy?.status === 'pending') return true;
+    return false;
+  }, []);
+
+  const fetchBuildDetails = useCallback(async () => {
     try {
       const data = await getBuildById(id);
       setBuild(data.build);
+      buildRef.current = data.build;
       setError('');
+      return data.build;
     } catch (err) {
       setError(err.error || 'Failed to fetch build details');
+      return null;
     } finally {
       setLoading(false);
     }
-  };
+  }, [id]);
 
-  useEffect(() => {
-    fetchBuildDetails();
+  // Start / restart polling with the right interval
+  const startPolling = useCallback((fast = false) => {
+    // Clear any existing interval first
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
 
-    // Poll for updates every 5 seconds if build is in progress
-    const interval = setInterval(() => {
-      if (build?.status === 'in-progress') {
-        fetchBuildDetails();
+    const ms = fast ? POLL_FAST : POLL_SLOW;
+    intervalRef.current = setInterval(async () => {
+      const b = await fetchBuildDetails();
+      // If nothing is active anymore and we're in fast mode, downgrade to slow
+      if (fast && b && !isActive(b) && !deployingRef.current) {
+        startPolling(false);
       }
-    }, 5000);
+    }, ms);
+  }, [fetchBuildDetails, isActive]);
 
-    return () => clearInterval(interval);
-  }, [id, build?.status]);
+  // Initial fetch + set up polling
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      const b = await fetchBuildDetails();
+      if (cancelled) return;
+      // Start fast polling if build/deploy is active, slow otherwise
+      startPolling(isActive(b));
+    })();
+
+    return () => {
+      cancelled = true;
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+    };
+  }, [id]); // Only depend on route id — NOT on build state
 
   const handleDeploy = async () => {
     setDeploying(true);
+    deployingRef.current = true;
     setDeployMessage('');
-    
+    setDeployProgress('Initiating deployment...');
+
+    // Switch to fast polling so the pipeline UI updates in real-time
+    startPolling(true);
+
+    // Simulate progress stages while waiting for the API
+    const progressStages = [
+      { msg: 'Cloning repository for deployment...', delay: 3000 },
+      { msg: 'Building Docker image...', delay: 8000 },
+      { msg: 'Starting container...', delay: 5000 },
+    ];
+
+    const progressTimers = [];
+    let cumulativeDelay = 0;
+    for (const stage of progressStages) {
+      cumulativeDelay += stage.delay;
+      const timer = setTimeout(() => {
+        // Only update if we're still deploying
+        if (deployingRef.current) {
+          setDeployProgress(stage.msg);
+        }
+      }, cumulativeDelay);
+      progressTimers.push(timer);
+    }
+
     try {
       const result = await triggerDeploy(id);
-      setDeployMessage(`✅ ${result.message}`);
+      const urlPart = result.url ? ` Available at: ${result.url}` : '';
+      setDeployMessage(`✅ ${result.message}${urlPart}`);
+      setDeployProgress('');
+
+      // Refresh to get persisted deployInfo
+      await fetchBuildDetails();
     } catch (err) {
       setDeployMessage(`❌ ${err.error || err.message || 'Failed to trigger deployment'}`);
+      setDeployProgress('');
     } finally {
       setDeploying(false);
+      deployingRef.current = false;
+      // Clear progress timers
+      progressTimers.forEach(clearTimeout);
+
+      // Downgrade polling now that deploy finished
+      const latestBuild = buildRef.current;
+      if (latestBuild && !isActive(latestBuild)) {
+        startPolling(false);
+      }
+    }
+  };
+
+  const handleRefreshDeployInfo = async () => {
+    try {
+      setDeploying(true);
+      deployingRef.current = true;
+      await refreshDeployInfo(id);
+      setDeployMessage('✅ Deployment info refreshed');
+      await fetchBuildDetails();
+    } catch (err) {
+      setDeployMessage(`❌ ${err.error || err.message || 'Failed to refresh deployment info'}`);
+    } finally {
+      setDeploying(false);
+      deployingRef.current = false;
     }
   };
 
@@ -144,6 +245,33 @@ function Logs() {
           <span className="info-label">Last Updated:</span>
           <span className="info-value">{formatDate(build.updatedAt)}</span>
         </div>
+        {build.deployInfo && build.deployInfo.url && (
+          <div className="info-row">
+            <span className="info-label">Deployed URL:</span>
+            <a
+              href={build.deployInfo.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="info-link"
+            >
+              {build.deployInfo.url}
+            </a>
+          </div>
+        )}
+
+        {build.deployInfo && build.deployInfo.containerId && (
+          <div className="info-row">
+            <span className="info-label">Container:</span>
+            <span className="info-value">{build.deployInfo.containerId}</span>
+          </div>
+        )}
+
+        {build.deployInfo && build.deployInfo.deployedAt && (
+          <div className="info-row">
+            <span className="info-label">Deployed At:</span>
+            <span className="info-value">{formatDate(build.deployInfo.deployedAt)}</span>
+          </div>
+        )}
       </div>
 
       {build.status === 'success' && (
@@ -153,8 +281,20 @@ function Logs() {
             disabled={deploying}
             className="deploy-btn"
           >
-            {deploying ? '🔄 Deploying...' : '🚀 Deploy to Render'}
+            {deploying ? '🔄 Deploying...' : '🚀 Deploy to Platform'}
           </button>
+          {/* If container exists but URL missing, allow refresh */}
+          {build.deployInfo && build.deployInfo.containerId && !build.deployInfo.url && (
+            <button onClick={handleRefreshDeployInfo} disabled={deploying} className="deploy-btn refresh">
+              🔁 Refresh deployment info
+            </button>
+          )}
+          {deployProgress && (
+            <div className="deploy-progress">
+              <div className="spinner-small"></div>
+              <span>{deployProgress}</span>
+            </div>
+          )}
           {deployMessage && (
             <div className={`deploy-message ${deployMessage.includes('✅') ? 'success' : 'error'}`}>
               {deployMessage}
@@ -167,9 +307,9 @@ function Logs() {
 
       <BuildLogs logs={build.logs} />
 
-      {build.status === 'in-progress' && (
+      {(build.status === 'in-progress' || deploying) && (
         <div className="refresh-notice">
-          🔄 Build in progress... Auto-refreshing every 5 seconds
+          🔄 {deploying ? 'Deployment in progress' : 'Build in progress'}... Auto-refreshing every 2 seconds
         </div>
       )}
     </div>

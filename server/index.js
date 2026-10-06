@@ -1,3 +1,18 @@
+/**
+ * ⚠️ DEPRECATED - Express.js Version
+ * 
+ * This file has been replaced by the NestJS implementation.
+ * See the new structure in src/ directory.
+ * 
+ * Migration Guide: MIGRATION_GUIDE.md
+ * NestJS Docs: NESTJS_MIGRATION.md
+ * 
+ * To use the new NestJS version:
+ * 1. Run: npm install
+ * 2. Copy .env.example to .env
+ * 3. Run: npm run start:dev
+ */
+
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');

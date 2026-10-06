@@ -1,35 +1,101 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import BuildCard from '../components/BuildCard';
-import { getAllBuilds } from '../api';
+import DeploymentCard from '../components/DeploymentCard';
+import { getAllBuilds, getAllDeployments } from '../api';
 import './Dashboard.css';
+
+const POLL_FAST = 3000;   // 3s when in-progress builds exist
+const POLL_SLOW = 15000;  // 15s when everything is settled
 
 function Dashboard() {
   const [builds, setBuilds] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [deployments, setDeployments] = useState([]);
+  const [loading, setLoading] = useState(true);  // only true on first load
   const [error, setError] = useState('');
+  const [activeTab, setActiveTab] = useState('builds');
 
-  const fetchBuilds = async () => {
+  const intervalRef = useRef(null);
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+
+  const hasInProgressBuilds = useCallback(
+    (buildsList) => buildsList.some((b) => b.status === 'in-progress'),
+    [],
+  );
+
+  const fetchBuilds = useCallback(async (isInitial = false) => {
     try {
       const data = await getAllBuilds();
       setBuilds(data.builds || []);
       setError('');
+      return data.builds || [];
     } catch (err) {
       setError(err.error || 'Failed to fetch builds');
+      return [];
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchBuilds();
-
-    // Poll for updates every 10 seconds
-    const interval = setInterval(() => {
-      fetchBuilds();
-    }, 10000);
-
-    return () => clearInterval(interval);
   }, []);
+
+  const fetchDeployments = useCallback(async (isInitial = false) => {
+    try {
+      const data = await getAllDeployments();
+      setDeployments(data.deployments || []);
+      setError('');
+    } catch (err) {
+      setError(err.error || 'Failed to fetch deployments');
+    } finally {
+      if (isInitial) setLoading(false);
+    }
+  }, []);
+
+  // Smart polling: adjusts speed based on whether builds are active
+  const startPolling = useCallback(() => {
+    if (intervalRef.current) {
+      clearInterval(intervalRef.current);
+      intervalRef.current = null;
+    }
+
+    const tick = async () => {
+      if (activeTabRef.current === 'builds') {
+        const currentBuilds = await fetchBuilds();
+        // Re-schedule: fast if there are in-progress builds, slow otherwise
+        const ms = hasInProgressBuilds(currentBuilds) ? POLL_FAST : POLL_SLOW;
+        if (intervalRef.current) clearInterval(intervalRef.current);
+        intervalRef.current = setInterval(tick, ms);
+      } else {
+        await fetchDeployments();
+        // Deployments list doesn't change as fast — always use slow interval
+        if (intervalRef.current) clearInterval(intervalRef.current);
+        intervalRef.current = setInterval(tick, POLL_SLOW);
+      }
+    };
+
+    // Start first tick at a reasonable initial speed
+    intervalRef.current = setInterval(tick, POLL_FAST);
+  }, [fetchBuilds, fetchDeployments, hasInProgressBuilds]);
+
+  // Initial load + start polling when tab changes
+  useEffect(() => {
+    setLoading(true);
+
+    if (activeTab === 'builds') {
+      fetchBuilds(true).then((currentBuilds) => {
+        startPolling();
+      });
+    } else {
+      fetchDeployments(true).then(() => {
+        startPolling();
+      });
+    }
+
+    return () => {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+    };
+  }, [activeTab]);
 
   const getStatusCounts = () => {
     const counts = {
@@ -43,46 +109,26 @@ function Dashboard() {
 
   const stats = getStatusCounts();
 
-  return (
-    <div className="dashboard-page">
-      <div className="dashboard-header">
-        <h1>📊 Build Dashboard</h1>
-        <p>Monitor all your builds in real-time</p>
-      </div>
-
-      <div className="stats-container">
-        <div className="stat-card">
-          <div className="stat-value">{stats.total}</div>
-          <div className="stat-label">Total Builds</div>
-        </div>
-        <div className="stat-card success">
-          <div className="stat-value">{stats.success}</div>
-          <div className="stat-label">✅ Successful</div>
-        </div>
-        <div className="stat-card failed">
-          <div className="stat-value">{stats.failed}</div>
-          <div className="stat-label">❌ Failed</div>
-        </div>
-        <div className="stat-card progress">
-          <div className="stat-value">{stats.inProgress}</div>
-          <div className="stat-label">🟡 In Progress</div>
-        </div>
-      </div>
-
-      {error && (
-        <div className="error-banner">
-          {error}
-        </div>
-      )}
-
-      {loading ? (
+  const renderContent = () => {
+    if (loading) {
+      return (
         <div className="loading-container">
           <div className="spinner"></div>
-          <p>Loading builds...</p>
+          <p>Loading...</p>
         </div>
-      ) : builds.length === 0 ? (
+      );
+    }
+
+    if (error) {
+      return <div className="error-banner">{error}</div>;
+    }
+
+    if (activeTab === 'builds') {
+      return builds.length === 0 ? (
         <div className="empty-state">
-          <div className="empty-icon">📦</div>
+          <div className="empty-icon">
+            📦
+          </div>
           <h3>No builds yet</h3>
           <p>Start your first build from the home page</p>
         </div>
@@ -92,10 +138,54 @@ function Dashboard() {
             <BuildCard key={build._id} build={build} />
           ))}
         </div>
-      )}
+      );
+    } else if (activeTab === 'deployments') {
+      return deployments.length === 0 ? (
+        <div className="empty-state">
+          <div className="empty-icon">
+            🚀
+          </div>
+          <h3>No deployments yet</h3>
+          <p>Deploy your first build to see it here</p>
+        </div>
+      ) : (
+        <div className="deployments-grid">
+          {deployments.map((deployment) => (
+            <DeploymentCard key={deployment._id} deployment={deployment} />
+          ))}
+        </div>
+      );
+    }
+  };
+
+  return (
+    <div className="dashboard-page">
+      <div className="dashboard-header">
+        <h1>📊 Build Dashboard</h1>
+        <p>Monitor all your builds and deployments in real-time</p>
+      </div>
+
+      <div className="tabs-container">
+        <button
+          className={`tab-button ${activeTab === 'builds' ? 'active' : ''}`}
+          onClick={() => setActiveTab('builds')}
+        >
+          Builds
+        </button>
+        <button
+          className={`tab-button ${activeTab === 'deployments' ? 'active' : ''}`}
+          onClick={() => setActiveTab('deployments')}
+        >
+          Deployments
+        </button>
+      </div>
+
+      {renderContent()}
 
       <div className="auto-refresh-notice">
-        🔄 Auto-refreshing every 10 seconds
+        🔄 {activeTab === 'builds' && hasInProgressBuilds(builds)
+          ? 'Active builds detected — refreshing every 3 seconds'
+          : 'Auto-refreshing every 15 seconds'}
       </div>
     </div>
   );

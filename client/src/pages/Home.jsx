@@ -69,7 +69,7 @@ function Home() {
           <div className="feature-card">
             <div className="feature-icon">🚀</div>
             <h4>Deploy Integration</h4>
-            <p>Trigger deployments to Render on success</p>
+            <p>Deploy built repositories to your platform with a unique URL (no Docker login required)</p>
           </div>
         </div>
       </div>

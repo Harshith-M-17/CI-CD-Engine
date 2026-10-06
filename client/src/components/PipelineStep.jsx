@@ -57,7 +57,7 @@ function PipelineStep({ step, status, logs, icon }) {
               />
               <defs>
                 <filter id="spinner-shadow" x="-20%" y="-20%" width="140%" height="140%">
-                  <feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#2980b9" flood-opacity="0.25"/>
+                  <feDropShadow dx="0" dy="2" stdDeviation="2" floodColor="#2980b9" floodOpacity="0.25"/>
                 </filter>
               </defs>
             </svg>
