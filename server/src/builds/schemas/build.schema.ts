@@ -4,6 +4,7 @@ import { Document } from 'mongoose';
 import { BuildStatus } from '../../common/enums/build-status.enum';
 import { BuildStepStatus } from '../../common/enums/build-step-status.enum';
 import { ArtifactStatus } from '../../common/enums/artifact-status.enum';
+import { DeploymentState } from '../../common/enums/deployment-state.enum';
 
 @Schema({ _id: false })
 export class BuildStep {
@@ -60,6 +61,18 @@ export class DeployInfo {
   @ApiPropertyOptional({ description: 'Container state when last checked (running, exited, ...)' })
   @Prop({ type: String, default: null })
   status: string | null;
+
+  @ApiPropertyOptional({ enum: DeploymentState, description: 'Deployment lifecycle state' })
+  @Prop({ type: String, enum: [...Object.values(DeploymentState), null], default: null })
+  state: DeploymentState | null;
+
+  @ApiPropertyOptional({ description: 'Why the deployment is failed, if it is' })
+  @Prop({ type: String, default: null })
+  error: string | null;
+
+  @ApiPropertyOptional({ description: 'When the state last changed' })
+  @Prop({ type: Date, default: null })
+  stateChangedAt: Date | null;
 
   @ApiPropertyOptional({ description: 'Port the app listens on inside the container' })
   @Prop({ type: Number, default: null })

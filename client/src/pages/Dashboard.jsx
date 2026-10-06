@@ -139,7 +139,7 @@ function Dashboard() {
       ) : (
         <div className="deployments-grid">
           {deployments.map((deployment) => (
-            <DeploymentCard key={deployment._id} deployment={deployment} />
+            <DeploymentCard key={deployment._id} deployment={deployment} onChanged={() => fetchDeployments()} />
           ))}
         </div>
       );

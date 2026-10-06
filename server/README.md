@@ -51,6 +51,10 @@ deploy: artifact available? image ID still present? → docker run --pull=never 
   are kept; older ones are removed with `docker rmi` (no `--force`), which Docker refuses while a
   container still uses the image. The retention window is the future rollback window.
 
+Deployment states: `created → starting → running ⇄ stopping → stopped`, plus `failed` and
+`deleted`. Every action atomically claims a transitional state, and the stored state is
+reconciled with Docker on each list/action, so crashed or manually removed containers show up.
+
 Builds run inside the API process. If the server restarts mid-build, the build is
 marked failed on the next startup (a queue + worker replaces this later).
 
@@ -89,7 +93,9 @@ npm run start:dev      # http://localhost:5017, Swagger at /api/docs
 | GET | `/api/builds` | Latest 50 builds |
 | GET | `/api/builds/:id` | Build details incl. step logs (400 malformed id, 404 unknown) |
 | POST | `/api/deployments` | Deploy a build's tested artifact: `{ "buildId": "..." }` (409 if a deploy is running or there is no available artifact) |
-| GET | `/api/deployments` | Builds that have a deployment URL |
+| GET | `/api/deployments` | Deployments (not deleted), state reconciled with Docker |
+| POST | `/api/deployments/:buildId/stop` \| `start` \| `restart` | Lifecycle actions (idempotent; 409 while another action is in progress) |
+| DELETE | `/api/deployments/:buildId` | Remove the container, keep the artifact (idempotent) |
 | POST | `/api/deployments/refresh` | Re-read a deployed container's port mapping |
 
 ```bash

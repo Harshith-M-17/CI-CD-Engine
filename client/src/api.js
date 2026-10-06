@@ -82,3 +82,23 @@ export const getAllDeployments = async () => {
     throw toApiError(error, 'Failed to fetch deployments');
   }
 };
+
+// Lifecycle actions on a deployment: 'stop' | 'start' | 'restart'
+export const deploymentAction = async (buildId, action) => {
+  try {
+    const response = await longRunningClient.post(`/deployments/${buildId}/${action}`);
+    return response.data;
+  } catch (error) {
+    throw toApiError(error, `Failed to ${action} deployment`);
+  }
+};
+
+// Remove the deployment's container (the build's artifact is kept)
+export const deleteDeployment = async (buildId) => {
+  try {
+    const response = await longRunningClient.delete(`/deployments/${buildId}`);
+    return response.data;
+  } catch (error) {
+    throw toApiError(error, 'Failed to delete deployment');
+  }
+};

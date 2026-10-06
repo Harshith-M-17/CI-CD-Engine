@@ -259,9 +259,9 @@ function Logs() {
             <span className="info-label">Container:</span>
             <span className="info-value">
               {build.deployInfo.containerName || build.deployInfo.containerId.slice(0, 12)}
-              {build.deployInfo.status && (
-                <span className={`container-status container-${build.deployInfo.status}`}>
-                  {build.deployInfo.status}
+              {(build.deployInfo.state || build.deployInfo.status) && (
+                <span className={`container-status container-${build.deployInfo.state || build.deployInfo.status}`}>
+                  {build.deployInfo.state || build.deployInfo.status}
                 </span>
               )}
             </span>

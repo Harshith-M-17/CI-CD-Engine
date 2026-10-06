@@ -339,6 +339,36 @@ export class DockerService {
   }
 
   /**
+   * Stop a container: SIGTERM, then SIGKILL after `graceSeconds` (docker stop -t)
+   */
+  async stopContainer(containerId: string, graceSeconds = 10): Promise<void> {
+    await this.lifecycle('stop', ['stop', '-t', String(graceSeconds), containerId]);
+  }
+
+  /**
+   * Start an existing (stopped) container with its original settings and port
+   */
+  async startContainer(containerId: string): Promise<void> {
+    await this.lifecycle('start', ['start', containerId]);
+  }
+
+  /**
+   * Restart a container (stop with grace period, then start)
+   */
+  async restartContainer(containerId: string, graceSeconds = 10): Promise<void> {
+    await this.lifecycle('restart', ['restart', '-t', String(graceSeconds), containerId]);
+  }
+
+  private async lifecycle(action: string, args: string[]) {
+    this.logger.log(`🔁 docker ${args.join(' ')}`);
+    try {
+      await runCommand('docker', args, { timeoutMs: 60000 });
+    } catch (error) {
+      throw failure(`Failed to ${action} container`, error);
+    }
+  }
+
+  /**
    * Last `tail` lines of a container's stdout/stderr
    */
   async getContainerLogs(containerId: string, tail = 50): Promise<string> {

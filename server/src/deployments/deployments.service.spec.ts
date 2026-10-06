@@ -2,7 +2,8 @@ import { ConflictException, UnprocessableEntityException } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config';
 import { getModelToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
-import { DeploymentsService } from './deployments.service';
+import { DeploymentsService, LIFECYCLE } from './deployments.service';
+import { TRANSITIONAL_STATES } from '../common/enums/deployment-state.enum';
 import { Build } from '../builds/schemas/build.schema';
 import { DockerService } from '../common/services/docker.service';
 
@@ -34,6 +35,10 @@ describe('DeploymentsService.create', () => {
     getContainerState: jest.fn(),
     getContainerLogs: jest.fn(),
     buildImage: jest.fn(),
+    stopContainer: jest.fn(),
+    startContainer: jest.fn(),
+    restartContainer: jest.fn(),
+    removeContainerIfExists: jest.fn(),
   };
   const runningContainer = {
     containerId: 'container1',
@@ -127,5 +132,118 @@ describe('DeploymentsService.create', () => {
     await expect(service.create({ buildId: BUILD_ID })).rejects.toThrow(
       /no deployable artifact \(artifact status: pending\)/,
     );
+  });
+});
+
+describe('deployment lifecycle state machine', () => {
+  it('never starts an action from a transitional state, and always passes through one', () => {
+    for (const rule of Object.values(LIFECYCLE)) {
+      expect(TRANSITIONAL_STATES).toContain(rule.via);
+      for (const state of rule.from) {
+        expect(TRANSITIONAL_STATES).not.toContain(state);
+      }
+    }
+  });
+});
+
+describe('DeploymentsService lifecycle actions', () => {
+  let service: DeploymentsService;
+  const buildModel = { findOneAndUpdate: jest.fn(), findById: jest.fn(), updateMany: jest.fn() };
+  const dockerService = {
+    getContainerState: jest.fn(),
+    getContainerLogs: jest.fn(),
+    stopContainer: jest.fn(),
+    startContainer: jest.fn(),
+    restartContainer: jest.fn(),
+    removeContainerIfExists: jest.fn(),
+  };
+  const deployment = (state: string, containerId: string | null = 'container1') => ({
+    _id: BUILD_ID,
+    logs: '',
+    deployInfo: { state, containerId, status: null, error: null },
+    save: jest.fn().mockResolvedValue(undefined),
+  });
+
+  beforeEach(async () => {
+    jest.resetAllMocks();
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        DeploymentsService,
+        { provide: getModelToken(Build.name), useValue: buildModel },
+        { provide: DockerService, useValue: dockerService },
+        { provide: ConfigService, useValue: { get: () => '0' } },
+      ],
+    }).compile();
+    service = moduleRef.get(DeploymentsService);
+  });
+
+  it('stops a running deployment', async () => {
+    buildModel.findById.mockResolvedValue(deployment('running'));
+    dockerService.getContainerState.mockResolvedValue({ status: 'running', exitCode: 0 });
+    const claimed = deployment('stopping');
+    buildModel.findOneAndUpdate.mockResolvedValue(claimed);
+
+    const result = await service.stop(BUILD_ID);
+
+    expect(dockerService.stopContainer).toHaveBeenCalledWith('container1');
+    expect(result).toMatchObject({ changed: true, state: 'stopped' });
+    expect(claimed.save).toHaveBeenCalled();
+  });
+
+  it('treats stopping a stopped deployment as a no-op (idempotent)', async () => {
+    buildModel.findById.mockResolvedValue(deployment('stopped'));
+    dockerService.getContainerState.mockResolvedValue({ status: 'exited', exitCode: 0 });
+
+    const result = await service.stop(BUILD_ID);
+
+    expect(result).toMatchObject({ changed: false, state: 'stopped' });
+    expect(buildModel.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(dockerService.stopContainer).not.toHaveBeenCalled();
+  });
+
+  it('refuses an action while another one is in flight (409)', async () => {
+    buildModel.findById
+      .mockResolvedValueOnce(deployment('stopping'))
+      .mockReturnValueOnce({ select: jest.fn().mockResolvedValue(deployment('stopping')) });
+    buildModel.findOneAndUpdate.mockResolvedValue(null);
+
+    await expect(service.start(BUILD_ID)).rejects.toThrow(/stopping; try again/);
+    expect(dockerService.startContainer).not.toHaveBeenCalled();
+  });
+
+  it('detects a crashed container (drift) before acting', async () => {
+    const current = deployment('running');
+    buildModel.findById.mockResolvedValue(current);
+    dockerService.getContainerState.mockResolvedValue({ status: 'exited', exitCode: 137 });
+    buildModel.findOneAndUpdate.mockResolvedValue(null);
+    buildModel.findById.mockReturnValueOnce(current).mockReturnValueOnce({
+      select: jest.fn().mockResolvedValue({ deployInfo: { state: 'failed' } }),
+    });
+
+    await expect(service.stop(BUILD_ID)).rejects.toThrow(/Cannot stop a deployment that is failed/);
+    expect(current.deployInfo).toMatchObject({ state: 'failed', status: 'exited' });
+    expect(current.deployInfo.error).toMatch(/exit code 137/);
+  });
+
+  it('treats deleting a deleted deployment as a no-op (idempotent)', async () => {
+    buildModel.findById.mockResolvedValue(deployment('deleted', null));
+
+    const result = await service.remove(BUILD_ID);
+
+    expect(result).toMatchObject({ changed: false, state: 'deleted' });
+    expect(dockerService.removeContainerIfExists).not.toHaveBeenCalled();
+  });
+
+  it('keeps the artifact on delete and clears the container fields', async () => {
+    buildModel.findById.mockResolvedValue(deployment('stopped'));
+    dockerService.getContainerState.mockResolvedValue({ status: 'exited', exitCode: 0 });
+    const claimed = deployment('stopping');
+    buildModel.findOneAndUpdate.mockResolvedValue(claimed);
+
+    const result = await service.remove(BUILD_ID);
+
+    expect(dockerService.removeContainerIfExists).toHaveBeenCalledWith('container1');
+    expect(result.state).toBe('deleted');
+    expect(claimed.deployInfo).toMatchObject({ containerId: null, url: null });
   });
 });
