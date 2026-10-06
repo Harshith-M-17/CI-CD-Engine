@@ -2,9 +2,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { buildProject, getProject, getProjectBuilds, rotateWebhookSecret, updateProject } from '../api';
 import WebhookSetup from '../components/WebhookSetup';
+import { useSocketConnected, useUserBuildEvents } from '../realtime';
 import './Projects.css';
-
-const ACTIVE = ['queued', 'in-progress'];
 
 function TriggerBadge({ trigger }) {
   if (trigger?.source === 'webhook') {
@@ -33,16 +32,22 @@ function ProjectDetail() {
     }
   }, [id]);
 
-  // Poll faster while a build of this project is queued or running
+  const connected = useSocketConnected();
   useEffect(() => {
-    let timer;
-    const tick = async () => {
-      const current = await load();
-      timer = setTimeout(tick, current.some((b) => ACTIVE.includes(b.status)) ? 3000 : 15000);
-    };
-    tick();
-    return () => clearTimeout(timer);
+    load();
   }, [load]);
+
+  // Live: reload when one of this project's builds changes (or after a reconnect)
+  useUserBuildEvents((event) => {
+    if (!event || event.projectId === id) load();
+  });
+
+  // Fallback only: poll slowly while the live connection is down
+  useEffect(() => {
+    if (connected) return undefined;
+    const timer = setInterval(load, 60000);
+    return () => clearInterval(timer);
+  }, [connected, load]);
 
   useEffect(() => {
     if (project) setBranch(project.branch);

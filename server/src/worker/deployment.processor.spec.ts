@@ -2,6 +2,11 @@ import { UnrecoverableError } from 'bullmq';
 import { DeploymentProcessor } from './deployment.processor';
 import { DeploymentSyncService } from '../deployments/deployment-sync.service';
 
+const events = {
+  publishBuild: jest.fn(),
+  logStream: () => ({ write: () => undefined, flush: async () => undefined }),
+};
+
 const BUILD_ID = '6ac48e22dda317540b5ba49e';
 const IMAGE_ID = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
 const IMAGE_REF = `deployforge/owner/repo:abc1234-${BUILD_ID}`;
@@ -36,8 +41,17 @@ describe('DeploymentProcessor (worker)', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     docker.isDockerAvailable.mockResolvedValue(true);
-    const sync = new DeploymentSyncService(docker as never, { get: () => '0' } as never);
-    processor = new DeploymentProcessor(buildModel as never, docker as never, sync);
+    const sync = new DeploymentSyncService(
+      docker as never,
+      { get: () => '0' } as never,
+      events as never,
+    );
+    processor = new DeploymentProcessor(
+      buildModel as never,
+      docker as never,
+      sync,
+      events as never,
+    );
   });
 
   it('runs the tested image ID and never builds an image', async () => {
@@ -63,6 +77,8 @@ describe('DeploymentProcessor (worker)', () => {
     expect(docker.buildImage).not.toHaveBeenCalled();
     expect(build.steps.deploy.status).toBe('success');
     expect(build.deployInfo).toMatchObject({ state: 'running', imageId: IMAGE_ID, jobId: JOB_ID });
+    // every state change is pushed to browsers: starting, then running
+    expect(events.publishBuild).toHaveBeenCalledWith(build);
   });
 
   it('fails (without retry or rebuild) when the artifact image is gone', async () => {

@@ -41,6 +41,7 @@ export class GitService {
     buildId: string,
     timeoutMs: number,
     ref: { branch?: string | null; commitSha?: string | null } = {},
+    onOutput?: (chunk: string) => void,
   ): Promise<string> {
     const tempDir = path.join(this.workspaceRoot, buildId);
 
@@ -55,7 +56,16 @@ export class GitService {
 
       this.logger.log(`📥 Cloning ${repoUrl} (${ref.commitSha ?? ref.branch ?? 'default branch'})`);
       const git = (args: string[], cwd?: string) =>
-        runCommand('git', ['-c', 'credential.helper=', ...args], { env: GIT_ENV, timeoutMs, cwd });
+        runCommand(
+          'git',
+          ['-c', 'credential.helper=', '-c', 'advice.detachedHead=false', ...args],
+          {
+            env: GIT_ENV,
+            timeoutMs,
+            cwd,
+            onOutput,
+          },
+        );
 
       if (ref.commitSha) {
         // Exactly the pushed commit, even if the branch has moved on since the push

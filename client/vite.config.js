@@ -10,6 +10,11 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:5017',
         changeOrigin: true,
+      },
+      // Live updates: Socket.IO over WebSocket, same API server
+      '/socket.io': {
+        target: 'http://localhost:5017',
+        ws: true,
       }
     }
   }

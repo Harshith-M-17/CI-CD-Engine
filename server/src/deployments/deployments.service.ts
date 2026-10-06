@@ -19,6 +19,7 @@ import { CreateDeploymentDto } from './dto/create-deployment.dto';
 import { RefreshDeploymentDto } from './dto/refresh-deployment.dto';
 import { DockerService } from '../common/services/docker.service';
 import { DeploymentSyncService } from './deployment-sync.service';
+import { EventsPublisher } from '../events/events.publisher';
 import {
   addJob,
   DEPLOYMENT_JOB_OPTIONS,
@@ -75,6 +76,7 @@ export class DeploymentsService {
     @InjectQueue(DEPLOYMENT_QUEUE) private readonly queue: Queue<DeploymentJobData>,
     private readonly dockerService: DockerService,
     private readonly sync: DeploymentSyncService,
+    private readonly events: EventsPublisher,
   ) {}
 
   /**
@@ -204,8 +206,10 @@ export class DeploymentsService {
         build.deployInfo.state = DeploymentState.FAILED;
       }
       await build.save();
+      await this.events.publishBuild(build);
       throw new ServiceUnavailableException('The job queue is unavailable; try again shortly');
     }
+    await this.events.publishBuild(build); // claimed: created / starting / stopping
     return { ...this.result(build, `${action} queued`, true), jobId };
   }
 

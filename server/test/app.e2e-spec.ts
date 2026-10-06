@@ -7,6 +7,8 @@ import { Queue } from 'bullmq';
 import { BUILD_QUEUE } from './../src/queue/queue.constants';
 import { Model } from 'mongoose';
 import request from 'supertest';
+import { io, Socket } from 'socket.io-client';
+import { EventsPublisher } from './../src/events/events.publisher';
 import { AppModule } from './../src/app.module';
 import { configureApp } from './../src/app.setup';
 import { Build } from './../src/builds/schemas/build.schema';
@@ -43,7 +45,7 @@ describe('DeployForge API (e2e)', () => {
 
     app = moduleFixture.createNestApplication({ rawBody: true });
     configureApp(app);
-    await app.init();
+    await app.listen(0); // a real port: Socket.IO clients connect to it
     http = app.getHttpServer();
 
     const a = await request(http).post('/api/auth/register').send(alice).expect(201);
@@ -341,6 +343,70 @@ describe('DeployForge API (e2e)', () => {
         202,
       );
       expect(redelivery.body.status).toBe('duplicate');
+    });
+  });
+
+  describe('real-time updates (Socket.IO)', () => {
+    const url = () => `http://localhost:${http.address().port}`;
+    const sockets: Socket[] = [];
+    const connect = (token?: string) => {
+      const socket = io(url(), {
+        auth: token ? { token } : {},
+        transports: ['websocket'],
+        reconnection: false,
+      });
+      sockets.push(socket);
+      return socket;
+    };
+    const connected = (socket: Socket) =>
+      new Promise<void>((resolve, reject) => {
+        socket.on('connect', () => resolve());
+        socket.on('connect_error', reject);
+      });
+    const next = <T>(socket: Socket, event: string, match: (data: T) => boolean = () => true) =>
+      new Promise<T>((resolve) => socket.on(event, (data: T) => match(data) && resolve(data)));
+
+    afterAll(() => sockets.forEach((s) => s.close()));
+
+    it('refuses sockets without a valid access token', async () => {
+      await expect(connected(connect())).rejects.toThrow('unauthorized');
+      await expect(connected(connect('not-a-jwt'))).rejects.toThrow('unauthorized');
+    });
+
+    it("pushes a user's build status to that user, and log lines only to subscribed owners", async () => {
+      const aliceSocket = connect(aliceToken);
+      const bobSocket = connect(bobToken);
+      await Promise.all([connected(aliceSocket), connected(bobSocket)]);
+
+      // Status: creating a build publishes "queued" to Alice's user room
+      const queuedEvent = next<{ buildId: string; status: string }>(aliceSocket, 'build');
+      const res = await asAlice(request(http).post('/api/builds'))
+        .send({ repoUrl: 'https://github.com/owner/repo' })
+        .expect(202);
+      const buildId = res.body.buildId;
+      expect(await queuedEvent).toMatchObject({ buildId, status: 'queued' });
+      await app
+        .get<Queue>(getQueueToken(BUILD_QUEUE))
+        .getJob(buildId)
+        .then((job) => job.remove());
+
+      // Rooms: only the owner may subscribe to a build's live logs
+      expect(await bobSocket.emitWithAck('subscribe', { buildId })).toEqual({
+        ok: false,
+        error: 'Build not found',
+      });
+      expect(await aliceSocket.emitWithAck('subscribe', { buildId })).toEqual({ ok: true });
+
+      const bobGotLog = jest.fn();
+      bobSocket.on('log', bobGotLog);
+      const logEvent = next<{ chunk: string }>(aliceSocket, 'log');
+      const stream = app.get(EventsPublisher).logStream({ id: buildId, owner: aliceId } as never);
+      stream.write('Step 3/7 : RUN npm ci\n');
+      await stream.flush();
+
+      expect(await logEvent).toEqual({ buildId, chunk: 'Step 3/7 : RUN npm ci\n' });
+      await new Promise((r) => setTimeout(r, 200));
+      expect(bobGotLog).not.toHaveBeenCalled();
     });
   });
 });

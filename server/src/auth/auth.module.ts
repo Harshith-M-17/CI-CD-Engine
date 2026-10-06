@@ -31,5 +31,6 @@ import { Build, BuildSchema } from '../builds/schemas/build.schema';
   ],
   controllers: [AuthController],
   providers: [AuthService, { provide: APP_GUARD, useClass: JwtAuthGuard }],
+  exports: [JwtModule], // the WebSocket gateway verifies the same access tokens
 })
 export class AuthModule {}

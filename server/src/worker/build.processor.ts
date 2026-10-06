@@ -17,6 +17,7 @@ import { BUILD_QUEUE, BuildJobData } from '../queue/queue.constants';
 import { TransientError } from '../queue/transient-error';
 import { Project } from '../projects/schemas/project.schema';
 import { DeploymentsService } from '../deployments/deployments.service';
+import { EventsPublisher, LogStream } from '../events/events.publisher';
 
 type BuildStepName = 'clone' | 'build' | 'test';
 
@@ -39,6 +40,8 @@ const PERMANENT_CLONE_ERROR =
 export class BuildProcessor extends WorkerHost {
   private readonly logger = new Logger(BuildProcessor.name);
   private readonly timeouts: typeof DEFAULT_TIMEOUTS_MS;
+  /** Live output of the build currently being persisted (flushed before each save) */
+  private readonly streams = new Map<string, LogStream>();
 
   constructor(
     @InjectModel(Build.name) private readonly buildModel: Model<Build>,
@@ -47,6 +50,7 @@ export class BuildProcessor extends WorkerHost {
     private readonly dockerService: DockerService,
     private readonly config: ConfigService,
     private readonly deployments: DeploymentsService,
+    private readonly events: EventsPublisher,
   ) {
     super();
     const ms = (key: string, fallback: number) => Number(this.config.get(key)) || fallback;
@@ -77,6 +81,8 @@ export class BuildProcessor extends WorkerHost {
         this.logger.warn(`Skipping job for build ${buildId}: already ${build.status}`);
         return { imageRef: build.artifact?.imageRef };
       }
+      const output = this.events.logStream(build);
+      this.streams.set(buildId, output);
       this.resetForAttempt(build, attempt, maxAttempts);
       this.logger.log(`Build ${buildId}: attempt ${attempt}/${maxAttempts} (job ${job.id})`);
 
@@ -85,10 +91,13 @@ export class BuildProcessor extends WorkerHost {
       await this.markStepRunning(build, 'clone', 'Cloning repository...');
 
       try {
-        tempDir = await this.gitService.cloneRepository(repoUrl, buildId, this.timeouts.clone, {
-          branch,
-          commitSha,
-        });
+        tempDir = await this.gitService.cloneRepository(
+          repoUrl,
+          buildId,
+          this.timeouts.clone,
+          { branch, commitSha },
+          output.write,
+        );
       } catch (error) {
         throw PERMANENT_CLONE_ERROR.test(error.message) ? error : new TransientError(error.message);
       }
@@ -105,7 +114,7 @@ export class BuildProcessor extends WorkerHost {
       build.steps.clone.status = BuildStepStatus.SUCCESS;
       build.steps.clone.logs = `Cloned ${commitLabel}`;
       build.logs += `Repository cloned: ${commitLabel}\n`;
-      await build.save();
+      await this.persist(build);
 
       // Step 2: Resolve settings, then build the artifact image (the only docker build)
       currentStep = 'build';
@@ -142,6 +151,7 @@ export class BuildProcessor extends WorkerHost {
           'dev.deployforge.build-id': buildId,
         },
         timeoutMs: this.timeouts.build,
+        onOutput: output.write,
       });
 
       // The tag is a movable label; the content-addressed ID is what we test and deploy
@@ -155,7 +165,7 @@ export class BuildProcessor extends WorkerHost {
       build.steps.build.status = BuildStepStatus.SUCCESS;
       build.steps.build.logs = buildLogs;
       build.logs += `=== BUILD LOGS ===\n${buildLogs}\nBuilt ${imageRef} (${image.id})\n\n`;
-      await build.save();
+      await this.persist(build);
 
       // Step 3: Run tests inside the exact image that will be deployed
       if (config.testCommand) {
@@ -171,6 +181,7 @@ export class BuildProcessor extends WorkerHost {
           testCommand: config.testCommand,
           buildId,
           timeoutMs: this.timeouts.test,
+          onOutput: output.write,
         });
 
         build.steps.test.status = BuildStepStatus.SUCCESS;
@@ -193,7 +204,7 @@ export class BuildProcessor extends WorkerHost {
       build.artifact.createdAt = new Date();
       build.status = BuildStatus.SUCCESS;
       build.logs += `📦 Artifact available: ${imageRef}\n`;
-      await build.save();
+      await this.persist(build);
 
       this.logger.log(`Build completed: ${buildId} - artifact ${imageRef}`);
       await this.pruneOldArtifacts(imageName);
@@ -215,10 +226,22 @@ export class BuildProcessor extends WorkerHost {
       // Tell BullMQ not to retry: running it again would fail the same way
       throw error instanceof UnrecoverableError ? error : new UnrecoverableError(error.message);
     } finally {
+      await this.streams.get(buildId)?.flush();
+      this.streams.delete(buildId);
       if (tempDir) {
         this.gitService.cleanupTempDir(tempDir);
       }
     }
+  }
+
+  /**
+   * Save + tell the browser. Buffered live output is flushed first, so viewers get
+   * the log lines before the status change that follows them.
+   */
+  private async persist(build: Build) {
+    await this.streams.get(build.id)?.flush();
+    await build.save();
+    await this.events.publishBuild(build);
   }
 
   /**
@@ -236,7 +259,7 @@ export class BuildProcessor extends WorkerHost {
     }
     try {
       build.logs += `🚀 Auto-deploy queued (project ${project.name})\n`;
-      await build.save();
+      await this.persist(build);
       await this.deployments.create({ buildId: build.id }, build.owner.toString());
     } catch (error) {
       this.logger.warn(`Auto-deploy of ${build.id} not queued: ${error.message}`);
@@ -259,7 +282,7 @@ export class BuildProcessor extends WorkerHost {
   private async markStepRunning(build: Build, step: BuildStepName, message: string) {
     build.steps[step].status = BuildStepStatus.RUNNING;
     build.logs += `${message}\n`;
-    await build.save();
+    await this.persist(build);
   }
 
   private async markForRetry(
@@ -280,7 +303,7 @@ export class BuildProcessor extends WorkerHost {
     }
     build.status = BuildStatus.QUEUED;
     build.logs += `\n⚠️ Attempt ${attempt}/${maxAttempts} failed: ${message}\nRetrying in ${delaySeconds}s...\n`;
-    await build.save();
+    await this.persist(build);
     this.logger.warn(`Build ${buildId}: attempt ${attempt} failed, retrying in ${delaySeconds}s`);
   }
 
@@ -301,7 +324,7 @@ export class BuildProcessor extends WorkerHost {
       build.status = BuildStatus.FAILED;
       build.artifact.status = ArtifactStatus.FAILED;
       build.logs += `\n\nERROR: ${message}`;
-      await build.save();
+      await this.persist(build);
     } catch (updateError) {
       this.logger.error('Failed to update build status:', updateError.message);
     }
@@ -330,7 +353,7 @@ export class BuildProcessor extends WorkerHost {
         }
         build.artifact.status = ArtifactStatus.DELETED;
         build.logs += `\n🧹 Artifact ${build.artifact.imageRef} removed by retention policy (keeping newest ${keep})\n`;
-        await build.save();
+        await this.persist(build);
         this.logger.log(`Pruned artifact ${build.artifact.imageRef}`);
       }
     } catch (error) {

@@ -10,6 +10,7 @@ import { ArtifactStatus } from '../common/enums/artifact-status.enum';
 import { addJob, BUILD_JOB_OPTIONS, BUILD_QUEUE, BuildJobData } from '../queue/queue.constants';
 import { BuildConfigDto } from './dto/build-config.dto';
 import { BuildTrigger } from './schemas/build.schema';
+import { EventsPublisher } from '../events/events.publisher';
 
 export interface NewBuild {
   ownerId: string;
@@ -33,6 +34,7 @@ export class BuildsService {
   constructor(
     @InjectModel(Build.name) private readonly buildModel: Model<Build>,
     @InjectQueue(BUILD_QUEUE) private readonly buildQueue: Queue<BuildJobData>,
+    private readonly events: EventsPublisher,
   ) {}
 
   /** Manual one-off build of a repository URL (POST /api/builds) */
@@ -87,9 +89,11 @@ export class BuildsService {
       build.artifact.status = ArtifactStatus.FAILED;
       build.logs += `ERROR: could not queue the build (${error.message})\n`;
       await build.save();
+      await this.events.publishBuild(build);
       throw new ServiceUnavailableException('The build queue is unavailable; try again shortly');
     }
 
+    await this.events.publishBuild(build);
     this.logger.log(`Queued build ${buildId} for ${repoUrl} (${trigger.source})`);
     return { message: 'Build queued', buildId, status: BuildStatus.QUEUED };
   }

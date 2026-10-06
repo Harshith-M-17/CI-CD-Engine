@@ -10,6 +10,7 @@ import { DatabaseMigrationsService } from './database-migrations.service';
 import { AuthModule } from './auth/auth.module';
 import { ProjectsModule } from './projects/projects.module';
 import { WebhooksModule } from './webhooks/webhooks.module';
+import { EventsModule } from './events/events.module';
 
 @Module({
   imports: [
@@ -25,6 +26,7 @@ import { WebhooksModule } from './webhooks/webhooks.module';
     DeploymentsModule,
     ProjectsModule,
     WebhooksModule,
+    EventsModule,
   ],
   controllers: [AppController],
   providers: [DatabaseMigrationsService],

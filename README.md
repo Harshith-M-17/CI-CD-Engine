@@ -49,4 +49,5 @@ Early stage. Works today: build → test → deploy of public Node.js repositori
 with per-step status and logs; each successful build keeps a tested Docker image
 (artifact) that deploys reuse without rebuilding. Builds and deployments run in a
 separate worker fed by a Redis/BullMQ queue; accounts use JWT; projects build and deploy
-automatically on GitHub push (signed webhooks). Not yet: live logs, health checks, rollbacks.
+automatically on GitHub push (signed webhooks); build output and status stream live over
+WebSockets. Not yet: environment variables, health checks, rollbacks.

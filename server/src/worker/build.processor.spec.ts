@@ -2,6 +2,11 @@ import { UnrecoverableError } from 'bullmq';
 import { BuildProcessor } from './build.processor';
 import { TransientError } from '../queue/transient-error';
 
+const events = {
+  publishBuild: jest.fn(),
+  logStream: () => ({ write: () => undefined, flush: async () => undefined }),
+};
+
 const BUILD_ID = '6ac48e22dda317540b5ba49e';
 
 const buildDoc = () => ({
@@ -43,6 +48,7 @@ describe('BuildProcessor retry policy', () => {
       docker as never,
       { get: () => undefined } as never,
       {} as never, // deployments service
+      events as never,
     );
   });
 

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import * as api from '../api';
+import { connectRealtime, disconnectRealtime } from '../realtime';
 
 const AuthContext = createContext(null);
 
@@ -21,6 +22,12 @@ export function AuthProvider({ children }) {
     // On page load the in-memory access token is gone; the httpOnly cookie restores the session
     api.refreshSession().then(signedIn, () => setStatus('anonymous'));
   }, [signedIn]);
+
+  // One live connection while logged in; closed on logout or session expiry
+  useEffect(() => {
+    if (status === 'authenticated') connectRealtime();
+    else if (status === 'anonymous') disconnectRealtime();
+  }, [status]);
 
   const value = useMemo(
     () => ({

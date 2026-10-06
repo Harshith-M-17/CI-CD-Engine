@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Build } from '../builds/schemas/build.schema';
 import { DeploymentState, TRANSITIONAL_STATES } from '../common/enums/deployment-state.enum';
 import { DockerService } from '../common/services/docker.service';
+import { EventsPublisher } from '../events/events.publisher';
 
 export interface ActionOutcome {
   state: DeploymentState;
@@ -22,6 +23,7 @@ export class DeploymentSyncService {
   constructor(
     private readonly dockerService: DockerService,
     config: ConfigService,
+    private readonly events: EventsPublisher,
   ) {
     const configured = Number(config.get('DEPLOY_STARTUP_GRACE_MS'));
     this.startupGraceMs = Number.isNaN(configured) || configured < 0 ? 3000 : configured;
@@ -95,6 +97,7 @@ export class DeploymentSyncService {
         info.url = null;
       }
       await build.save();
+      await this.events.publishBuild(build); // drift shows up live, too
     }
   }
 }

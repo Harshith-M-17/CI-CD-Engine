@@ -74,6 +74,21 @@ React → API (main.ts) ── save build {queued} / claim deploy state ──�
   sweeps leftover clone folders and test containers, then starts consuming.
 - If Redis is down the API answers 503 within 5 s instead of hanging.
 
+## Real-time updates (Socket.IO)
+
+```
+worker / API ── PUBLISH deployforge:events ──► Redis Pub/Sub ──► API EventsGateway ──► Socket.IO rooms
+  build snapshot on every status/step/deploy change              user:<id>   (all my builds)
+  command output while it runs (batched every 250 ms)            build:<id>  (owner only, after a DB check)
+```
+
+- Connect with `io({ auth: { token: <accessToken> } })`; invalid tokens are refused in the handshake
+  and the socket is closed when the token expires (the client refreshes and reconnects).
+- `subscribe` / `unsubscribe` `{ buildId }` → events `build` (snapshot) and `log` (`{ buildId, chunk }`).
+- Pub/Sub is fire-and-forget: MongoDB stays the source of truth. Clients load state over REST,
+  apply live events, and reload after reconnecting. Polling remains only as a slow fallback.
+- Several API instances would need the Socket.IO Redis adapter; not needed for one.
+
 ## Projects + GitHub webhooks
 
 A project = GitHub repository + branch (+ build settings, auto-deploy flag).

@@ -11,6 +11,7 @@ import { DeploymentState, TRANSITIONAL_STATES } from '../common/enums/deployment
 import { DockerService } from '../common/services/docker.service';
 import { ActionOutcome, DeploymentSyncService } from '../deployments/deployment-sync.service';
 import { DEPLOYMENT_QUEUE, DeploymentAction, DeploymentJobData } from '../queue/queue.constants';
+import { EventsPublisher } from '../events/events.publisher';
 
 /**
  * Runs deployment jobs queued by the API: deploy (run the tested artifact) and
@@ -25,8 +26,15 @@ export class DeploymentProcessor extends WorkerHost {
     @InjectModel(Build.name) private readonly buildModel: Model<Build>,
     private readonly dockerService: DockerService,
     private readonly sync: DeploymentSyncService,
+    private readonly events: EventsPublisher,
   ) {
     super();
+  }
+
+  /** Save + tell the browser */
+  private async persist(build: Build) {
+    await build.save();
+    await this.events.publishBuild(build);
   }
 
   async process(job: Job<DeploymentJobData>): Promise<ActionOutcome> {
@@ -79,7 +87,7 @@ export class DeploymentProcessor extends WorkerHost {
 
     build.steps.deploy.logs = `Starting container from ${imageRef}...`;
     build.deployInfo.state = DeploymentState.STARTING;
-    await build.save();
+    await this.persist(build);
 
     // Replaces any container left by a previous deploy of this build
     const containerName = `platform-${buildId}`;
@@ -124,7 +132,7 @@ export class DeploymentProcessor extends WorkerHost {
         `\n\n=== DEPLOY ===\nArtifact: ${imageRef} (${imageId})\n` +
         `Deployed at: ${run.url}\nContainer: ${run.containerId}\n`;
     }
-    await build.save();
+    await this.persist(build);
 
     if (outcome.state === DeploymentState.RUNNING && build.project) {
       return this.enforceOneLiveDeployment(build, outcome);
@@ -181,7 +189,7 @@ export class DeploymentProcessor extends WorkerHost {
       stateChangedAt: new Date(),
     });
     build.logs += `\n♻️ Deployment ${reason}\n`;
-    await build.save();
+    await this.persist(build);
     this.logger.log(`Deployment ${build.id} ${reason}`);
   }
 
@@ -213,7 +221,7 @@ export class DeploymentProcessor extends WorkerHost {
 
     Object.assign(build.deployInfo, { ...outcome, stateChangedAt: new Date() });
     build.logs += `\n🔁 ${action} → ${outcome.state}\n`;
-    await build.save();
+    await this.persist(build);
     return outcome;
   }
 
@@ -231,7 +239,7 @@ export class DeploymentProcessor extends WorkerHost {
       if (TRANSITIONAL_STATES.includes(build.deployInfo.state)) {
         build.deployInfo.state = DeploymentState.FAILED;
       }
-      await build.save();
+      await this.persist(build);
     } catch (updateError) {
       this.logger.error('Failed to record deployment failure:', updateError.message);
     }

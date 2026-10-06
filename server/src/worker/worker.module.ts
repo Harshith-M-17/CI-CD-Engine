@@ -11,6 +11,7 @@ import { DeploymentSyncService } from '../deployments/deployment-sync.service';
 import { BuildProcessor } from './build.processor';
 import { DeploymentProcessor } from './deployment.processor';
 import { WorkerBootstrapService } from './worker-bootstrap.service';
+import { EventsPublisherModule } from '../events/events.module';
 
 /**
  * The worker process: no HTTP server, only queue consumers. Same codebase and
@@ -23,6 +24,7 @@ import { WorkerBootstrapService } from './worker-bootstrap.service';
     // The worker keeps retrying its Redis connection instead of failing fast
     QueueModule.register({ failFast: false }),
     CommonModule,
+    EventsPublisherModule,
     MongooseModule.forFeature([
       { name: Build.name, schema: BuildSchema },
       { name: Project.name, schema: ProjectSchema },

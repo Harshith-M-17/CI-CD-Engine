@@ -91,3 +91,18 @@ describe('runCommand', () => {
     expect(ps).not.toContain(marker);
   });
 });
+
+describe('runCommand streaming', () => {
+  it('delivers output chunks while the process is still running', async () => {
+    const seen: { text: string; at: number }[] = [];
+    const started = Date.now();
+    await runCommand(
+      process.execPath,
+      ['-e', 'console.log("first"); setTimeout(() => console.log("second"), 300)'],
+      { onOutput: (text) => seen.push({ text, at: Date.now() - started }) },
+    );
+    const first = seen.find((c) => c.text.includes('first'));
+    const second = seen.find((c) => c.text.includes('second'));
+    expect(first.at).toBeLessThan(second.at - 200); // "first" arrived well before the exit
+  });
+});

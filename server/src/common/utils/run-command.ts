@@ -22,6 +22,8 @@ export interface RunOptions {
   killGraceMs?: number;
   /** Keep at most this many bytes of combined output (default 2 MB) */
   maxOutputBytes?: number;
+  /** Called with each output chunk as it arrives (for live log streaming) */
+  onOutput?: (chunk: string) => void;
 }
 
 export interface RunResult {
@@ -74,7 +76,14 @@ class TailBuffer {
 }
 
 export function runCommand(file: string, args: string[], options: RunOptions = {}) {
-  const { cwd, env, timeoutMs, killGraceMs = 5000, maxOutputBytes = 2 * 1024 * 1024 } = options;
+  const {
+    cwd,
+    env,
+    timeoutMs,
+    killGraceMs = 5000,
+    maxOutputBytes = 2 * 1024 * 1024,
+    onOutput,
+  } = options;
 
   return new Promise<RunResult>((resolve, reject) => {
     const child = spawn(file, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -95,8 +104,12 @@ export function runCommand(file: string, args: string[], options: RunOptions = {
     child.stdout.on('data', (chunk: Buffer) => {
       stdout.push(chunk);
       output.push(chunk);
+      onOutput?.(chunk.toString('utf8'));
     });
-    child.stderr.on('data', (chunk: Buffer) => output.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => {
+      output.push(chunk);
+      onOutput?.(chunk.toString('utf8'));
+    });
 
     const finish = () => {
       clearTimeout(timeoutTimer);

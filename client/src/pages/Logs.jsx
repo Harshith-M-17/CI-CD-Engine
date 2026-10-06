@@ -1,18 +1,17 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import BuildLogs from '../components/BuildLogs';
 import Pipeline from '../components/Pipeline';
 import { getBuildById, triggerDeploy, refreshDeployInfo } from '../api';
+import { useBuildStream, useSocketConnected } from '../realtime';
 import './Logs.css';
 
-const POLL_FAST = 2000;   // 2s while build/deploy is active
-const POLL_SLOW = 10000;  // 10s once settled
+const FALLBACK_POLL_MS = 30000; // only while the live connection is down
+const MAX_LIVE_LOG = 200_000; // characters of streamed output kept in memory
 
-// Active = something is actually happening. A deploy step that is 'pending'
-// has simply never been started, so it must not trigger fast polling.
+// Active = something is actually happening (queued, building, deploy action in flight)
 const isActive = (b) => {
   if (!b) return false;
-  // Work happens in the worker, so keep polling while anything is queued or changing state
   return (
     b.status === 'queued' ||
     b.status === 'in-progress' ||
@@ -30,17 +29,14 @@ function Logs() {
   const [deploying, setDeploying] = useState(false);
   const [deployMessage, setDeployMessage] = useState('');
   const [deployProgress, setDeployProgress] = useState('');
-
-  // Refs to avoid stale closures and interval stacking
-  const intervalRef = useRef(null);
-  const buildRef = useRef(null);
-  const deployingRef = useRef(false);
+  // Output streamed since the last REST load (the next load includes it once the step ends)
+  const [liveLog, setLiveLog] = useState('');
+  const connected = useSocketConnected();
 
   const fetchBuildDetails = useCallback(async () => {
     try {
       const data = await getBuildById(id);
       setBuild(data.build);
-      buildRef.current = data.build;
       setError('');
       return data.build;
     } catch (err) {
@@ -51,81 +47,51 @@ function Logs() {
     }
   }, [id]);
 
-  // Start / restart polling with the right interval
-  const startPolling = useCallback((fast = false) => {
-    // Clear any existing interval first
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
-
-    const ms = fast ? POLL_FAST : POLL_SLOW;
-    intervalRef.current = setInterval(async () => {
-      const b = await fetchBuildDetails();
-      // If nothing is active anymore and we're in fast mode, downgrade to slow
-      if (fast && b && !isActive(b) && !deployingRef.current) {
-        startPolling(false);
-      }
-    }, ms);
+  useEffect(() => {
+    fetchBuildDetails();
   }, [fetchBuildDetails]);
 
-  // Initial fetch + set up polling
+  // Live updates: a status change reloads the build from REST (the source of
+  // truth); log chunks are appended as they arrive. After a reconnect we reload,
+  // because events sent while disconnected are not replayed.
+  useBuildStream(id, {
+    onBuild: () => {
+      setLiveLog('');
+      fetchBuildDetails();
+    },
+    onLog: (chunk) => setLiveLog((current) => (current + chunk).slice(-MAX_LIVE_LOG)),
+    onReconnect: () => {
+      setLiveLog('');
+      fetchBuildDetails();
+    },
+  });
+
+  // Fallback only: poll slowly while the live connection is down
   useEffect(() => {
-    let cancelled = false;
-
-    (async () => {
-      const b = await fetchBuildDetails();
-      if (cancelled) return;
-      // Start fast polling if build/deploy is active, slow otherwise
-      startPolling(isActive(b));
-    })();
-
-    return () => {
-      cancelled = true;
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
-    };
-  }, [fetchBuildDetails, startPolling]); // both change only when the route id changes
+    if (connected) return undefined;
+    const timer = setInterval(fetchBuildDetails, FALLBACK_POLL_MS);
+    return () => clearInterval(timer);
+  }, [connected, fetchBuildDetails]);
 
   const handleDeploy = async () => {
     setDeploying(true);
-    deployingRef.current = true;
     setDeployMessage('');
-    // Deploys reuse the tested image: no clone, no build, just start a container
-    setDeployProgress('Starting container from the tested image...');
-
-    // Switch to fast polling so the pipeline UI updates in real-time
-    startPolling(true);
-
+    setDeployProgress('Queuing deployment...');
     try {
       const result = await triggerDeploy(id);
-      // 202 Accepted: the worker deploys it; polling shows the outcome on this page
+      // 202 Accepted: the worker deploys it; live events update this page
       setDeployMessage(`✅ ${result.message} — the worker is starting the container`);
-      setDeployProgress('');
-
-      // Refresh to get persisted deployInfo
-      await fetchBuildDetails();
     } catch (err) {
       setDeployMessage(`❌ ${err.error || err.message || 'Failed to trigger deployment'}`);
-      setDeployProgress('');
     } finally {
       setDeploying(false);
-      deployingRef.current = false;
-
-      // Downgrade polling now that deploy finished
-      const latestBuild = buildRef.current;
-      if (latestBuild && !isActive(latestBuild)) {
-        startPolling(false);
-      }
+      setDeployProgress('');
     }
   };
 
   const handleRefreshDeployInfo = async () => {
     try {
       setDeploying(true);
-      deployingRef.current = true;
       await refreshDeployInfo(id);
       setDeployMessage('✅ Deployment info refreshed');
       await fetchBuildDetails();
@@ -133,7 +99,6 @@ function Logs() {
       setDeployMessage(`❌ ${err.error || err.message || 'Failed to refresh deployment info'}`);
     } finally {
       setDeploying(false);
-      deployingRef.current = false;
     }
   };
 
@@ -385,11 +350,13 @@ function Logs() {
 
       <Pipeline steps={build.steps} />
 
-      <BuildLogs logs={build.logs} />
+      <BuildLogs logs={(build.logs || '') + liveLog} live={isActive(build) && connected} />
 
-      {(isActive(build) || deploying) && (
+      {isActive(build) && (
         <div className="refresh-notice">
-          🔄 {deploying ? 'Deployment in progress' : 'Build in progress'}... Auto-refreshing every 2 seconds
+          {connected
+            ? '🟢 Live — status and output stream in as they happen'
+            : '🟠 Live connection lost — refreshing every 30 seconds until it is back'}
         </div>
       )}
     </div>

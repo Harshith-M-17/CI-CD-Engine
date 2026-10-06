@@ -176,11 +176,13 @@ export class DockerService {
     imageRef: string;
     labels: Record<string, string>;
     timeoutMs: number;
+    onOutput?: (chunk: string) => void;
   }): Promise<string> {
     this.logger.log(`🐳 Building Docker image: ${options.imageRef}`);
     try {
       const { output } = await runCommand('docker', buildImageArgs(options), {
         timeoutMs: options.timeoutMs,
+        onOutput: options.onOutput,
         // BuildKit keeps no intermediate images, so failed builds leave no dangling ones
         env: { ...process.env, DOCKER_BUILDKIT: '1' },
       });
@@ -260,6 +262,7 @@ export class DockerService {
     testCommand: string;
     buildId: string;
     timeoutMs: number;
+    onOutput?: (chunk: string) => void;
   }): Promise<string> {
     const containerName = `deployforge-test-${options.buildId}`;
     this.logger.log(`🧪 Running tests in ${containerName}: ${options.testCommand}`);
@@ -267,7 +270,7 @@ export class DockerService {
       const { output } = await runCommand(
         'docker',
         testRunArgs({ ...options, containerName, limits: this.limits }),
-        { timeoutMs: options.timeoutMs },
+        { timeoutMs: options.timeoutMs, onOutput: options.onOutput },
       );
       this.logger.log(`✅ Tests completed successfully`);
       return output;

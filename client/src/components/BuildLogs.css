@@ -51,3 +51,14 @@
 .logs-content::-webkit-scrollbar-thumb:hover {
   background: #777;
 }
+
+.live-dot {
+  margin-left: 0.5rem;
+  font-size: 0.8rem;
+  color: #27ae60;
+  animation: live-pulse 1.5s infinite;
+}
+
+@keyframes live-pulse {
+  50% { opacity: 0.4; }
+}

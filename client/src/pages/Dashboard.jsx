@@ -2,11 +2,10 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import BuildCard from '../components/BuildCard';
 import DeploymentCard from '../components/DeploymentCard';
 import { getAllBuilds, getAllDeployments } from '../api';
+import { useSocketConnected, useUserBuildEvents } from '../realtime';
 import './Dashboard.css';
 
-const POLL_FAST = 3000;   // 3s while builds are queued/running or deployments are changing state
-const TRANSITIONAL = ['created', 'starting', 'stopping'];
-const POLL_SLOW = 15000;  // 15s when everything is settled
+const FALLBACK_POLL_MS = 60000; // only while the live connection is down
 
 function Dashboard() {
   const [builds, setBuilds] = useState([]);
@@ -15,90 +14,63 @@ function Dashboard() {
   const [error, setError] = useState('');
   const [activeTab, setActiveTab] = useState('builds');
 
-  const intervalRef = useRef(null);
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
+  const reloadTimer = useRef(null);
+  const connected = useSocketConnected();
 
-  const hasInProgressBuilds = useCallback(
-    (buildsList) => buildsList.some((b) => b.status === 'queued' || b.status === 'in-progress'),
-    [],
-  );
+  const hasInProgressBuilds = (buildsList) =>
+    buildsList.some((b) => b.status === 'queued' || b.status === 'in-progress');
 
-  const fetchBuilds = useCallback(async (isInitial = false) => {
+  const fetchBuilds = useCallback(async () => {
     try {
       const data = await getAllBuilds();
       setBuilds(data.builds || []);
       setError('');
-      return data.builds || [];
     } catch (err) {
       setError(err.error || 'Failed to fetch builds');
-      return [];
     } finally {
-      if (isInitial) setLoading(false);
+      setLoading(false);
     }
   }, []);
 
-  const fetchDeployments = useCallback(async (isInitial = false) => {
+  const fetchDeployments = useCallback(async () => {
     try {
       const data = await getAllDeployments();
       setDeployments(data.deployments || []);
       setError('');
-      return data.deployments || [];
     } catch (err) {
       setError(err.error || 'Failed to fetch deployments');
     } finally {
-      if (isInitial) setLoading(false);
+      setLoading(false);
     }
   }, []);
 
-  // Smart polling: adjusts speed based on whether builds are active
-  const startPolling = useCallback(() => {
-    if (intervalRef.current) {
-      clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
+  const reload = useCallback(
+    () => (activeTabRef.current === 'builds' ? fetchBuilds() : fetchDeployments()),
+    [fetchBuilds, fetchDeployments],
+  );
 
-    const tick = async () => {
-      if (activeTabRef.current === 'builds') {
-        const currentBuilds = await fetchBuilds();
-        // Re-schedule: fast if there are in-progress builds, slow otherwise
-        const ms = hasInProgressBuilds(currentBuilds) ? POLL_FAST : POLL_SLOW;
-        if (intervalRef.current) clearInterval(intervalRef.current);
-        intervalRef.current = setInterval(tick, ms);
-      } else {
-        const current = (await fetchDeployments()) || [];
-        // Actions run in the worker: poll fast until every deployment has settled
-        const changing = current.some((d) => TRANSITIONAL.includes(d.deployInfo?.state));
-        if (intervalRef.current) clearInterval(intervalRef.current);
-        intervalRef.current = setInterval(tick, changing ? POLL_FAST : POLL_SLOW);
-      }
-    };
-
-    // Start first tick at a reasonable initial speed
-    intervalRef.current = setInterval(tick, POLL_FAST);
-  }, [fetchBuilds, fetchDeployments, hasInProgressBuilds]);
-
-  // Initial load + start polling when tab changes
+  // Load when the tab changes
   useEffect(() => {
     setLoading(true);
+    reload();
+  }, [activeTab, reload]);
 
-    if (activeTab === 'builds') {
-      fetchBuilds(true).then(() => {
-        startPolling();
-      });
-    } else {
-      fetchDeployments(true).then(() => {
-        startPolling();
-      });
-    }
+  // Live: any change to one of my builds (or a reconnect) reloads the list.
+  // Bursts of events (one per step) are coalesced into a single reload.
+  useUserBuildEvents(() => {
+    clearTimeout(reloadTimer.current);
+    reloadTimer.current = setTimeout(reload, 300);
+  });
+  useEffect(() => () => clearTimeout(reloadTimer.current), []);
 
-    return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-        intervalRef.current = null;
-      }
-    };
-  }, [activeTab, fetchBuilds, fetchDeployments, startPolling]); // the callbacks are stable
+  // Fallback only: poll slowly while the live connection is down
+  useEffect(() => {
+    if (connected) return undefined;
+    const timer = setInterval(reload, FALLBACK_POLL_MS);
+    return () => clearInterval(timer);
+  }, [connected, reload]);
 
   const renderContent = () => {
     if (loading) {
@@ -174,9 +146,9 @@ function Dashboard() {
       {renderContent()}
 
       <div className="auto-refresh-notice">
-        🔄 {activeTab === 'builds' && hasInProgressBuilds(builds)
-          ? 'Active builds detected — refreshing every 3 seconds'
-          : 'Auto-refreshing every 15 seconds'}
+        {connected
+          ? `🟢 Live updates${activeTab === 'builds' && hasInProgressBuilds(builds) ? ' — builds in progress' : ''}`
+          : '🟠 Live connection lost — refreshing every 60 seconds'}
       </div>
     </div>
   );

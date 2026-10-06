@@ -3,6 +3,11 @@ import { DeploymentsService, LIFECYCLE } from './deployments.service';
 import { DeploymentSyncService } from './deployment-sync.service';
 import { TRANSITIONAL_STATES } from '../common/enums/deployment-state.enum';
 
+const events = {
+  publishBuild: jest.fn(),
+  logStream: () => ({ write: () => undefined, flush: async () => undefined }),
+};
+
 const BUILD_ID = '6ac48e22dda317540b5ba49e';
 const OWNER = '6ac48e22dda317540b5ba000';
 
@@ -34,8 +39,18 @@ describe('DeploymentsService (API: claim + enqueue)', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
-    const sync = new DeploymentSyncService(docker as never, { get: () => '0' } as never);
-    service = new DeploymentsService(buildModel as never, queue as never, docker as never, sync);
+    const sync = new DeploymentSyncService(
+      docker as never,
+      { get: () => '0' } as never,
+      events as never,
+    );
+    service = new DeploymentsService(
+      buildModel as never,
+      queue as never,
+      docker as never,
+      sync,
+      events as never,
+    );
   });
 
   it('claims the build and queues a deploy job instead of running Docker in the request', async () => {
