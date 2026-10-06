@@ -92,12 +92,13 @@ export class BuildsService implements OnApplicationBootstrap {
   /**
    * Start a new build process
    */
-  async startBuild(startBuildDto: StartBuildDto) {
+  async startBuild(startBuildDto: StartBuildDto, ownerId: string) {
     const { repoUrl, config } = startBuildDto;
 
     try {
       // Create a new build record in database
       const build = new this.buildModel({
+        owner: ownerId,
         repoUrl,
         status: BuildStatus.IN_PROGRESS,
         logs: 'Build started...\n',
@@ -324,10 +325,10 @@ export class BuildsService implements OnApplicationBootstrap {
   /**
    * Get all builds (sorted by most recent first)
    */
-  async findAll() {
+  async findAll(ownerId: string) {
     try {
       const builds = await this.buildModel
-        .find()
+        .find({ owner: ownerId })
         .sort({ createdAt: -1 })
         .select('repoUrl status commitSha branch artifact.status createdAt updatedAt')
         .limit(50) // Limit to last 50 builds
@@ -348,8 +349,9 @@ export class BuildsService implements OnApplicationBootstrap {
    * Get detailed information about a specific build.
    * `id` is already validated as an ObjectId by ParseObjectIdPipe.
    */
-  async findOne(id: string) {
-    const build = await this.buildModel.findById(id).exec();
+  async findOne(id: string, ownerId: string) {
+    // Another user's build is reported as not found: no hint that it exists
+    const build = await this.buildModel.findOne({ _id: id, owner: ownerId }).exec();
 
     if (!build) {
       throw new NotFoundException('Build not found');

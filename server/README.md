@@ -58,6 +58,17 @@ reconciled with Docker on each list/action, so crashed or manually removed conta
 Builds run inside the API process. If the server restarts mid-build, the build is
 marked failed on the next startup (a queue + worker replaces this later).
 
+## Authentication
+
+- Every route needs `Authorization: Bearer <accessToken>` unless marked `@Public()` (global guard).
+- Access tokens: JWT (HS256), 15 minutes, kept in memory by the client.
+- Refresh tokens: random 256-bit values in an httpOnly, SameSite=Strict cookie scoped to
+  `/api/auth`; only their SHA-256 is stored (`sessions`, TTL index). Each refresh rotates the
+  token; reusing a rotated token revokes all of the user's sessions.
+- Passwords: scrypt (N=2^15, r=8, p=1) with a random salt per password.
+- Builds and deployments belong to their creator; other users get 404. Builds created before
+  accounts existed are adopted by the first account that registers.
+
 ## Prerequisites
 
 - Node.js 22+ (apps are built on Node 24 LTS by default)
@@ -76,6 +87,7 @@ npm run start:dev      # http://localhost:5017, Swagger at /api/docs
 | Variable | Required | Description |
 |---|---|---|
 | `MONGO_URI` | yes | MongoDB connection string, including the database name |
+| `JWT_ACCESS_SECRET` | yes | Signs access tokens; at least 32 random characters |
 | `PORT` | no | API port (default 5000; the client's Vite proxy expects 5017) |
 | `MONGO_DB_NAME` | no | Overrides the database in `MONGO_URI` (e2e tests use `deployforge_e2e`) |
 | `BUILD_WORKSPACE_DIR` | no | Where repos are cloned (default `./temp-builds`) |
@@ -88,7 +100,10 @@ npm run start:dev      # http://localhost:5017, Swagger at /api/docs
 
 | Method | Route | Description |
 |---|---|---|
-| GET | `/` | Health check |
+| GET | `/` | Health check (public) |
+| POST | `/api/auth/register` \| `login` | Returns `{ accessToken, user }` and sets the `df_refresh` httpOnly cookie (public) |
+| POST | `/api/auth/refresh` \| `logout` | Rotate / revoke the session cookie (public, cookie-based) |
+| GET | `/api/auth/me` | Current user |
 | POST | `/api/builds` | Start a build: `{ "repoUrl": "...", "config"?: { runtime, nodeVersion, installCommand, buildCommand, testCommand, startCommand, containerPort } }` → 202. Unset settings are auto-detected; `""` skips a step |
 | GET | `/api/builds` | Latest 50 builds |
 | GET | `/api/builds/:id` | Build details incl. step logs (400 malformed id, 404 unknown) |

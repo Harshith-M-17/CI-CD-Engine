@@ -105,7 +105,7 @@ export class DeploymentsService implements OnApplicationBootstrap {
    * docker build here: the container runs from the exact image ID the tests ran
    * against. If that image is gone, the deploy fails rather than silently rebuilding.
    */
-  async create(createDeploymentDto: CreateDeploymentDto) {
+  async create(createDeploymentDto: CreateDeploymentDto, ownerId: string) {
     const { buildId } = createDeploymentDto;
 
     // Atomically claim the build: only a successful build with an available
@@ -114,6 +114,7 @@ export class DeploymentsService implements OnApplicationBootstrap {
     const build = await this.buildModel.findOneAndUpdate(
       {
         _id: buildId,
+        owner: ownerId,
         status: BuildStatus.SUCCESS,
         'artifact.status': ArtifactStatus.AVAILABLE,
         'steps.deploy.status': { $ne: BuildStepStatus.RUNNING },
@@ -131,7 +132,7 @@ export class DeploymentsService implements OnApplicationBootstrap {
     );
 
     if (!build) {
-      throw await this.explainUnclaimableBuild(buildId);
+      throw await this.explainUnclaimableBuild(buildId, ownerId);
     }
 
     const { imageRef, imageId } = build.artifact;
@@ -231,22 +232,22 @@ export class DeploymentsService implements OnApplicationBootstrap {
     }
   }
 
-  stop(buildId: string) {
-    return this.runAction(buildId, 'stop', async (containerId) => {
+  stop(buildId: string, ownerId: string) {
+    return this.runAction(buildId, ownerId, 'stop', async (containerId) => {
       await this.dockerService.stopContainer(containerId);
       return { state: DeploymentState.STOPPED, status: 'exited', error: null };
     });
   }
 
-  start(buildId: string) {
-    return this.runAction(buildId, 'start', async (containerId) => {
+  start(buildId: string, ownerId: string) {
+    return this.runAction(buildId, ownerId, 'start', async (containerId) => {
       await this.dockerService.startContainer(containerId);
       return this.checkStillRunning(containerId);
     });
   }
 
-  restart(buildId: string) {
-    return this.runAction(buildId, 'restart', async (containerId) => {
+  restart(buildId: string, ownerId: string) {
+    return this.runAction(buildId, ownerId, 'restart', async (containerId) => {
       await this.dockerService.restartContainer(containerId);
       return this.checkStillRunning(containerId);
     });
@@ -255,8 +256,8 @@ export class DeploymentsService implements OnApplicationBootstrap {
   /**
    * Remove the container. The artifact image is kept, so the build can be redeployed.
    */
-  remove(buildId: string) {
-    return this.runAction(buildId, 'delete', async (containerId) => {
+  remove(buildId: string, ownerId: string) {
+    return this.runAction(buildId, ownerId, 'delete', async (containerId) => {
       await this.dockerService.removeContainerIfExists(containerId);
       return { state: DeploymentState.DELETED, status: 'removed', error: null };
     });
@@ -269,6 +270,7 @@ export class DeploymentsService implements OnApplicationBootstrap {
    */
   private async runAction(
     buildId: string,
+    ownerId: string,
     action: LifecycleAction,
     perform: (
       containerId: string,
@@ -276,7 +278,7 @@ export class DeploymentsService implements OnApplicationBootstrap {
   ) {
     const rule = LIFECYCLE[action];
 
-    const current = await this.buildModel.findById(buildId);
+    const current = await this.buildModel.findOne({ _id: buildId, owner: ownerId });
     if (!current) {
       throw new NotFoundException(`Build with ID "${buildId}" not found`);
     }
@@ -289,15 +291,16 @@ export class DeploymentsService implements OnApplicationBootstrap {
     }
 
     const build = await this.buildModel.findOneAndUpdate(
-      { _id: buildId, 'deployInfo.state': { $in: rule.from } },
+      { _id: buildId, owner: ownerId, 'deployInfo.state': { $in: rule.from } },
       {
         $set: { 'deployInfo.state': rule.via, 'deployInfo.stateChangedAt': new Date() },
       },
       { new: true },
     );
     if (!build) {
-      const state = (await this.buildModel.findById(buildId).select('deployInfo.state'))?.deployInfo
-        ?.state;
+      const state = (
+        await this.buildModel.findOne({ _id: buildId, owner: ownerId }).select('deployInfo.state')
+      )?.deployInfo?.state;
       throw new ConflictException(
         TRANSITIONAL_STATES.includes(state)
           ? `The deployment is ${state}; try again in a moment`
@@ -415,9 +418,9 @@ export class DeploymentsService implements OnApplicationBootstrap {
   /**
    * Work out why the atomic claim in create() matched nothing
    */
-  private async explainUnclaimableBuild(buildId: string) {
+  private async explainUnclaimableBuild(buildId: string, ownerId: string) {
     const build = await this.buildModel
-      .findById(buildId)
+      .findOne({ _id: buildId, owner: ownerId })
       .select('status artifact.status steps.deploy.status deployInfo.state');
     if (!build) {
       return new NotFoundException(`Build with ID "${buildId}" not found`);
@@ -437,10 +440,11 @@ export class DeploymentsService implements OnApplicationBootstrap {
   /**
    * Deployments that exist (not deleted), with state reconciled against Docker
    */
-  async findAll() {
+  async findAll(ownerId: string) {
     try {
       const deployments = await this.buildModel
         .find({
+          owner: ownerId,
           'deployInfo.containerId': { $ne: null },
           'deployInfo.state': { $ne: DeploymentState.DELETED },
         })
@@ -469,11 +473,11 @@ export class DeploymentsService implements OnApplicationBootstrap {
   /**
    * Refresh deployment info (state, port mappings, URL) for a build
    */
-  async refresh(refreshDeploymentDto: RefreshDeploymentDto) {
+  async refresh(refreshDeploymentDto: RefreshDeploymentDto, ownerId: string) {
     const { buildId } = refreshDeploymentDto;
 
     try {
-      const build = await this.buildModel.findById(buildId);
+      const build = await this.buildModel.findOne({ _id: buildId, owner: ownerId });
       if (!build) {
         throw new NotFoundException(`Build with ID "${buildId}" not found`);
       }

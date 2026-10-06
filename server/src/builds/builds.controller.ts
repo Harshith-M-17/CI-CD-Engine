@@ -1,10 +1,19 @@
 import { Controller, Get, Post, Body, Param, HttpCode, HttpStatus } from '@nestjs/common';
-import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBody } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiTags,
+  ApiOperation,
+  ApiResponse,
+  ApiParam,
+  ApiBody,
+} from '@nestjs/swagger';
 import { BuildsService } from './builds.service';
 import { StartBuildDto } from './dto/start-build.dto';
 import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
+import { AuthUser, CurrentUser } from '../auth/auth.decorators';
 
 @ApiTags('Builds')
+@ApiBearerAuth()
 @Controller('api/builds')
 export class BuildsController {
   constructor(private readonly buildsService: BuildsService) {}
@@ -15,15 +24,15 @@ export class BuildsController {
   @ApiBody({ type: StartBuildDto })
   @ApiResponse({ status: 202, description: 'Build started successfully' })
   @ApiResponse({ status: 400, description: 'Invalid request body' })
-  async create(@Body() startBuildDto: StartBuildDto) {
-    return this.buildsService.startBuild(startBuildDto);
+  async create(@Body() startBuildDto: StartBuildDto, @CurrentUser() user: AuthUser) {
+    return this.buildsService.startBuild(startBuildDto, user.id);
   }
 
   @Get()
   @ApiOperation({ summary: 'Get all builds (latest first, max 50)' })
   @ApiResponse({ status: 200, description: 'List of builds returned' })
-  async findAll() {
-    return this.buildsService.findAll();
+  async findAll(@CurrentUser() user: AuthUser) {
+    return this.buildsService.findAll(user.id);
   }
 
   @Get(':id')
@@ -32,7 +41,7 @@ export class BuildsController {
   @ApiResponse({ status: 200, description: 'Build details returned' })
   @ApiResponse({ status: 400, description: 'Malformed build id' })
   @ApiResponse({ status: 404, description: 'Build not found' })
-  async findOne(@Param('id', ParseObjectIdPipe) id: string) {
-    return this.buildsService.findOne(id);
+  async findOne(@Param('id', ParseObjectIdPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.buildsService.findOne(id, user.id);
   }
 }

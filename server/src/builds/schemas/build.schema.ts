@@ -1,6 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Document } from 'mongoose';
+import { Document, Types } from 'mongoose';
 import { BuildStatus } from '../../common/enums/build-status.enum';
 import { BuildStepStatus } from '../../common/enums/build-step-status.enum';
 import { ArtifactStatus } from '../../common/enums/artifact-status.enum';
@@ -181,6 +181,10 @@ export const ArtifactSchema = SchemaFactory.createForClass(Artifact);
 
 @Schema({ timestamps: true })
 export class Build extends Document {
+  /** Account that started the build; all build/deployment queries are scoped to it */
+  @Prop({ type: Types.ObjectId, ref: 'User', default: null, index: true })
+  owner: Types.ObjectId | null;
+
   @ApiProperty({ description: 'GitHub repository URL' })
   @Prop({ required: true, trim: true })
   repoUrl: string;

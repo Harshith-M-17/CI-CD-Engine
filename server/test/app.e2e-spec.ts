@@ -6,10 +6,27 @@ import request from 'supertest';
 import { AppModule } from './../src/app.module';
 import { configureApp } from './../src/app.setup';
 import { Build } from './../src/builds/schemas/build.schema';
+import { User } from './../src/auth/schemas/user.schema';
+import { Session } from './../src/auth/schemas/session.schema';
 import { BuildStatus } from './../src/common/enums/build-status.enum';
+
+const run = Date.now();
+const alice = { email: `alice-${run}@e2e.test`, password: 'alice-password-123' };
+const bob = { email: `bob-${run}@e2e.test`, password: 'bob-password-123' };
+
+/** The df_refresh cookie from a response, as "name=value" for the Cookie header */
+const refreshCookie = (res: request.Response) =>
+  ([].concat(res.headers['set-cookie'] ?? []) as string[])
+    .find((c) => c.startsWith('df_refresh='))
+    ?.split(';')[0];
 
 describe('DeployForge API (e2e)', () => {
   let app: INestApplication;
+  let http: ReturnType<INestApplication['getHttpServer']>;
+  let aliceToken: string;
+  let bobToken: string;
+  let aliceId: string;
+  let bobId: string;
 
   beforeAll(async () => {
     // Dedicated database: tests must never read, modify or "reconcile" dev data
@@ -22,71 +39,159 @@ describe('DeployForge API (e2e)', () => {
     app = moduleFixture.createNestApplication();
     configureApp(app);
     await app.init();
+    http = app.getHttpServer();
+
+    const a = await request(http).post('/api/auth/register').send(alice).expect(201);
+    const b = await request(http).post('/api/auth/register').send(bob).expect(201);
+    [aliceToken, aliceId, bobToken, bobId] = [
+      a.body.accessToken,
+      a.body.user.id,
+      b.body.accessToken,
+      b.body.user.id,
+    ];
   });
 
   afterAll(async () => {
+    const ids = [aliceId, bobId].filter(Boolean);
+    await app.get<Model<Build>>(getModelToken(Build.name)).deleteMany({ owner: { $in: ids } });
+    await app.get<Model<Session>>(getModelToken(Session.name)).deleteMany({ user: { $in: ids } });
+    await app.get<Model<User>>(getModelToken(User.name)).deleteMany({ _id: { $in: ids } });
     await app.close();
   });
 
-  it('GET / returns the health message', () => {
-    return request(app.getHttpServer())
-      .get('/')
-      .expect(200)
-      .expect({ message: 'CI/CD Platform Backend is running!' });
-  });
+  const asAlice = (req: request.Test) => req.set('Authorization', `Bearer ${aliceToken}`);
+  const asBob = (req: request.Test) => req.set('Authorization', `Bearer ${bobToken}`);
 
-  it('GET /api/builds/:id rejects a malformed id with 400', () => {
-    return request(app.getHttpServer()).get('/api/builds/not-an-id').expect(400);
-  });
-
-  it('GET /api/builds/:id returns 404 for an unknown id', () => {
-    return request(app.getHttpServer()).get('/api/builds/507f1f77bcf86cd799439011').expect(404);
-  });
-
-  it('POST /api/builds rejects a URL that is not a GitHub repository', () => {
-    return request(app.getHttpServer())
-      .post('/api/builds')
-      .send({ repoUrl: 'https://github.com/owner/repo/tree/main; rm -rf /' })
-      .expect(400);
-  });
-
-  it.each([
-    [{ containerPort: 70000 }, /containerPort must not be greater than 65535/],
-    [{ nodeVersion: '18' }, /supported LTS versions: 24, 22/],
-    [{ startCommand: 'npm start\nUSER root' }, /startCommand must be a single line/],
-    [{ runtime: 'python' }, /runtime must be one of/],
-    [{ privileged: true }, /property privileged should not exist/],
-  ])('POST /api/builds rejects invalid build settings %j', async (config, message) => {
-    const res = await request(app.getHttpServer())
-      .post('/api/builds')
-      .send({ repoUrl: 'https://github.com/owner/repo', config })
-      .expect(400);
-    expect(res.body.message.join(' ')).toMatch(message);
-  });
-
-  it('POST /api/deployments returns 404 for an unknown build', () => {
-    return request(app.getHttpServer())
-      .post('/api/deployments')
-      .send({ buildId: '507f1f77bcf86cd799439011' })
-      .expect(404);
-  });
-
-  it('POST /api/deployments refuses a successful build that has no artifact (no rebuild)', async () => {
-    // e.g. a build that succeeded before artifacts existed
-    const buildModel = app.get<Model<Build>>(getModelToken(Build.name));
-    const legacy = await buildModel.create({
-      repoUrl: 'https://github.com/owner/repo',
-      status: BuildStatus.SUCCESS,
+  describe('authentication', () => {
+    it('GET / (health) is public', () => {
+      return request(http)
+        .get('/')
+        .expect(200)
+        .expect({ message: 'CI/CD Platform Backend is running!' });
     });
 
-    try {
-      const res = await request(app.getHttpServer())
-        .post('/api/deployments')
-        .send({ buildId: legacy._id.toString() })
+    it('protects every other route by default', async () => {
+      await request(http).get('/api/builds').expect(401);
+      await request(http).get('/api/builds').set('Authorization', 'Bearer not-a-jwt').expect(401);
+      await request(http).post('/api/deployments/507f1f77bcf86cd799439011/stop').expect(401);
+    });
+
+    it('GET /api/auth/me returns the user, never the password hash', async () => {
+      const res = await asAlice(request(http).get('/api/auth/me')).expect(200);
+      expect(res.body).toEqual({ id: aliceId, email: alice.email, name: null });
+    });
+
+    it('rejects duplicate emails and weak passwords', async () => {
+      await request(http).post('/api/auth/register').send(alice).expect(409);
+      await request(http)
+        .post('/api/auth/register')
+        .send({ email: `x-${run}@e2e.test`, password: 'short' })
+        .expect(400);
+    });
+
+    it('gives the same answer for a wrong password and an unknown email', async () => {
+      const wrong = await request(http)
+        .post('/api/auth/login')
+        .send({ ...alice, password: 'wrong-password' })
+        .expect(401);
+      const unknown = await request(http)
+        .post('/api/auth/login')
+        .send({ email: `nobody-${run}@e2e.test`, password: 'whatever-123' })
+        .expect(401);
+      expect(wrong.body.message).toBe(unknown.body.message);
+    });
+
+    it('sets the refresh token as an httpOnly, SameSite=Strict cookie', async () => {
+      const res = await request(http).post('/api/auth/login').send(alice).expect(200);
+      const cookie = ([].concat(res.headers['set-cookie']) as string[]).find((c) =>
+        c.startsWith('df_refresh='),
+      );
+      expect(cookie).toMatch(/HttpOnly/);
+      expect(cookie).toMatch(/SameSite=Strict/);
+      expect(cookie).toMatch(/Path=\/api\/auth/);
+      expect(res.body.refreshToken).toBeUndefined(); // never in the body
+    });
+
+    it('rotates refresh tokens and revokes all sessions when an old one is reused', async () => {
+      const login = await request(http).post('/api/auth/login').send(bob).expect(200);
+      const first = refreshCookie(login);
+
+      const refreshed = await request(http)
+        .post('/api/auth/refresh')
+        .set('Cookie', first)
+        .expect(200);
+      const second = refreshCookie(refreshed);
+      expect(refreshed.body.accessToken).toBeDefined();
+      expect(second).not.toBe(first);
+
+      // Replaying the rotated token looks like theft: it fails, and so does the new one
+      await request(http).post('/api/auth/refresh').set('Cookie', first).expect(401);
+      await request(http).post('/api/auth/refresh').set('Cookie', second).expect(401);
+    });
+
+    it('logout revokes the session', async () => {
+      const login = await request(http).post('/api/auth/login').send(alice).expect(200);
+      const cookie = refreshCookie(login);
+      await request(http).post('/api/auth/logout').set('Cookie', cookie).expect(204);
+      await request(http).post('/api/auth/refresh').set('Cookie', cookie).expect(401);
+    });
+  });
+
+  describe('builds and deployments (authenticated)', () => {
+    it('GET /api/builds/:id rejects a malformed id with 400', () => {
+      return asAlice(request(http).get('/api/builds/not-an-id')).expect(400);
+    });
+
+    it('GET /api/builds/:id returns 404 for an unknown id', () => {
+      return asAlice(request(http).get('/api/builds/507f1f77bcf86cd799439011')).expect(404);
+    });
+
+    it('POST /api/builds rejects a URL that is not a GitHub repository', () => {
+      return asAlice(request(http).post('/api/builds'))
+        .send({ repoUrl: 'https://github.com/owner/repo/tree/main; rm -rf /' })
+        .expect(400);
+    });
+
+    it.each([
+      [{ containerPort: 70000 }, /containerPort must not be greater than 65535/],
+      [{ nodeVersion: '18' }, /supported LTS versions: 24, 22/],
+      [{ startCommand: 'npm start\nUSER root' }, /startCommand must be a single line/],
+      [{ runtime: 'python' }, /runtime must be one of/],
+      [{ privileged: true }, /property privileged should not exist/],
+    ])('POST /api/builds rejects invalid build settings %j', async (config, message) => {
+      const res = await asAlice(request(http).post('/api/builds'))
+        .send({ repoUrl: 'https://github.com/owner/repo', config })
+        .expect(400);
+      expect(res.body.message.join(' ')).toMatch(message);
+    });
+
+    it('POST /api/deployments returns 404 for an unknown build', () => {
+      return asAlice(request(http).post('/api/deployments'))
+        .send({ buildId: '507f1f77bcf86cd799439011' })
+        .expect(404);
+    });
+
+    it("hides other users' builds and deployments (404, not 403)", async () => {
+      const buildModel = app.get<Model<Build>>(getModelToken(Build.name));
+      const build = await buildModel.create({
+        owner: aliceId,
+        repoUrl: 'https://github.com/owner/repo',
+        status: BuildStatus.SUCCESS,
+      });
+      const id = build._id.toString();
+
+      await asAlice(request(http).get(`/api/builds/${id}`)).expect(200);
+      await asBob(request(http).get(`/api/builds/${id}`)).expect(404);
+      await asBob(request(http).post('/api/deployments')).send({ buildId: id }).expect(404);
+      await asBob(request(http).post(`/api/deployments/${id}/stop`)).expect(404);
+      const list = await asBob(request(http).get('/api/builds')).expect(200);
+      expect(list.body.builds.map((b) => b._id)).not.toContain(id);
+
+      // The owner gets the real reason: a build from before artifacts existed is not deployable
+      const res = await asAlice(request(http).post('/api/deployments'))
+        .send({ buildId: id })
         .expect(409);
       expect(res.body.message).toMatch(/no deployable artifact/);
-    } finally {
-      await buildModel.deleteOne({ _id: legacy._id });
-    }
+    });
   });
 });

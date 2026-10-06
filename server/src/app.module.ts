@@ -5,6 +5,7 @@ import { BuildsModule } from './builds/builds.module';
 import { DeploymentsModule } from './deployments/deployments.module';
 import { CommonModule } from './common/common.module';
 import { AppController } from './app.controller';
+import { AuthModule } from './auth/auth.module';
 
 @Module({
   imports: [
@@ -22,6 +23,7 @@ import { AppController } from './app.controller';
       }),
     }),
     CommonModule,
+    AuthModule,
     BuildsModule,
     DeploymentsModule,
   ],

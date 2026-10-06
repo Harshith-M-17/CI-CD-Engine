@@ -2,6 +2,8 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { BuildsController } from './builds.controller';
 import { BuildsService } from './builds.service';
 
+const user = { id: 'user1', email: 'u@example.com' };
+
 describe('BuildsController', () => {
   let controller: BuildsController;
   let service: BuildsService;
@@ -42,9 +44,9 @@ describe('BuildsController', () => {
 
       mockBuildsService.startBuild.mockResolvedValue(expectedResult);
 
-      const result = await controller.create(startBuildDto);
+      const result = await controller.create(startBuildDto, user);
       expect(result).toEqual(expectedResult);
-      expect(service.startBuild).toHaveBeenCalledWith(startBuildDto);
+      expect(service.startBuild).toHaveBeenCalledWith(startBuildDto, 'user1');
     });
   });
 
@@ -58,7 +60,7 @@ describe('BuildsController', () => {
 
       mockBuildsService.findAll.mockResolvedValue(expectedResult);
 
-      const result = await controller.findAll();
+      const result = await controller.findAll(user);
       expect(result).toEqual(expectedResult);
       expect(service.findAll).toHaveBeenCalled();
     });
@@ -74,9 +76,9 @@ describe('BuildsController', () => {
 
       mockBuildsService.findOne.mockResolvedValue(expectedResult);
 
-      const result = await controller.findOne(buildId);
+      const result = await controller.findOne(buildId, user);
       expect(result).toEqual(expectedResult);
-      expect(service.findOne).toHaveBeenCalledWith(buildId);
+      expect(service.findOne).toHaveBeenCalledWith(buildId, 'user1');
     });
   });
 });

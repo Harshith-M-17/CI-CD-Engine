@@ -17,6 +17,8 @@ async function bootstrap() {
         'Supports building, testing, and deploying applications from GitHub repositories.',
     )
     .setVersion('1.0')
+    .addBearerAuth()
+    .addTag('Auth', 'Registration, login and sessions')
     .addTag('Health', 'Health check endpoint')
     .addTag('Builds', 'Build management endpoints')
     .addTag('Deployments', 'Deployment management endpoints')

@@ -15,6 +15,60 @@ const longRunningClient = axios.create({
   timeout: 60000, // 60s
 });
 
+// --- Authentication -------------------------------------------------------
+// The access token lives only in memory (never localStorage, which any injected
+// script could read). The refresh token is an httpOnly cookie the browser sends
+// to /api/auth/* automatically; JavaScript never sees it.
+let accessToken = null;
+let onSessionExpired = () => {};
+export const setAccessToken = (token) => {
+  accessToken = token;
+};
+export const setSessionExpiredHandler = (handler) => {
+  onSessionExpired = handler;
+};
+
+// Auth endpoints use a separate client without the retry interceptor below
+const authClient = axios.create({ baseURL: `${API_BASE_URL}/auth`, timeout: 15000 });
+
+// One refresh shared by all requests that hit 401 at the same time (single flight),
+// so a burst of polling requests does not burn through rotating refresh tokens
+let refreshing = null;
+export const refreshSession = () => {
+  refreshing ??= authClient
+    .post('/refresh')
+    .then(({ data }) => {
+      setAccessToken(data.accessToken);
+      return data;
+    })
+    .finally(() => {
+      refreshing = null;
+    });
+  return refreshing;
+};
+
+const withAuth = (client) => {
+  client.interceptors.request.use((config) => {
+    if (accessToken) config.headers.Authorization = `Bearer ${accessToken}`;
+    return config;
+  });
+  client.interceptors.response.use(undefined, async (error) => {
+    const original = error.config;
+    if (error.response?.status !== 401 || original._retried) throw error;
+    original._retried = true;
+    try {
+      await refreshSession(); // access token expired: get a new one, then retry once
+    } catch {
+      setAccessToken(null);
+      onSessionExpired();
+      throw error;
+    }
+    return client(original);
+  });
+};
+withAuth(apiClient);
+withAuth(longRunningClient);
+
 // Normalise failures to { error: string }, preferring the API's own message.
 // NestJS error bodies look like { statusCode, message: string | string[], error }.
 const toApiError = (error, fallback) => {
@@ -100,5 +154,33 @@ export const deleteDeployment = async (buildId) => {
     return response.data;
   } catch (error) {
     throw toApiError(error, 'Failed to delete deployment');
+  }
+};
+
+export const register = async (email, password, name) => {
+  try {
+    const { data } = await authClient.post('/register', { email, password, ...(name ? { name } : {}) });
+    setAccessToken(data.accessToken);
+    return data;
+  } catch (error) {
+    throw toApiError(error, 'Registration failed');
+  }
+};
+
+export const login = async (email, password) => {
+  try {
+    const { data } = await authClient.post('/login', { email, password });
+    setAccessToken(data.accessToken);
+    return data;
+  } catch (error) {
+    throw toApiError(error, 'Login failed');
+  }
+};
+
+export const logout = async () => {
+  try {
+    await authClient.post('/logout');
+  } finally {
+    setAccessToken(null);
   }
 };
