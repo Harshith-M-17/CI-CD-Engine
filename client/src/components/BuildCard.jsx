@@ -67,6 +67,12 @@ function BuildCard({ build }) {
             {build.repoUrl}
           </a>
         </div>
+        {build.trigger?.source === 'webhook' && (
+          <div className="repo-info">
+            <span className="repo-label">Trigger:</span>
+            <span title={build.trigger.message || ''}>🔔 GitHub push{build.trigger.pusher ? ` by ${build.trigger.pusher}` : ''}</span>
+          </div>
+        )}
         {build.commitSha && (
           <div className="repo-info">
             <span className="repo-label">Commit:</span>

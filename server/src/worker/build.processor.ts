@@ -15,6 +15,8 @@ import { DockerService } from '../common/services/docker.service';
 import { imageNameForRepo, imageTagForBuild } from '../common/utils/image-naming';
 import { BUILD_QUEUE, BuildJobData } from '../queue/queue.constants';
 import { TransientError } from '../queue/transient-error';
+import { Project } from '../projects/schemas/project.schema';
+import { DeploymentsService } from '../deployments/deployments.service';
 
 type BuildStepName = 'clone' | 'build' | 'test';
 
@@ -24,7 +26,7 @@ const DEFAULT_ARTIFACT_RETENTION = 5;
 const DEFAULT_TIMEOUTS_MS = { clone: 5 * 60_000, build: 15 * 60_000, test: 10 * 60_000 };
 // git errors that retrying cannot fix
 const PERMANENT_CLONE_ERROR =
-  /not found|could not read Username|Authentication failed|terminal prompts disabled/i;
+  /not found|could not read Username|Authentication failed|terminal prompts disabled|not our ref|couldn't find remote ref/i;
 
 /**
  * Runs build jobs: clone → resolve settings → build the artifact image once →
@@ -40,9 +42,11 @@ export class BuildProcessor extends WorkerHost {
 
   constructor(
     @InjectModel(Build.name) private readonly buildModel: Model<Build>,
+    @InjectModel(Project.name) private readonly projectModel: Model<Project>,
     private readonly gitService: GitService,
     private readonly dockerService: DockerService,
     private readonly config: ConfigService,
+    private readonly deployments: DeploymentsService,
   ) {
     super();
     const ms = (key: string, fallback: number) => Number(this.config.get(key)) || fallback;
@@ -54,7 +58,7 @@ export class BuildProcessor extends WorkerHost {
   }
 
   async process(job: Job<BuildJobData>): Promise<{ imageRef: string }> {
-    const { buildId, repoUrl, config: requested } = job.data;
+    const { buildId, repoUrl, config: requested, branch, commitSha } = job.data;
     const attempt = job.attemptsMade + 1;
     const maxAttempts = job.opts.attempts ?? 1;
 
@@ -81,15 +85,23 @@ export class BuildProcessor extends WorkerHost {
       await this.markStepRunning(build, 'clone', 'Cloning repository...');
 
       try {
-        tempDir = await this.gitService.cloneRepository(repoUrl, buildId, this.timeouts.clone);
+        tempDir = await this.gitService.cloneRepository(repoUrl, buildId, this.timeouts.clone, {
+          branch,
+          commitSha,
+        });
       } catch (error) {
         throw PERMANENT_CLONE_ERROR.test(error.message) ? error : new TransientError(error.message);
       }
       const commit = await this.gitService.getHeadCommit(tempDir);
-      const commitLabel = `${commit.branch ?? 'default branch'} @ ${commit.sha ?? 'unknown commit'}`;
+      if (commitSha && commit.sha !== commitSha) {
+        throw new Error(`Checked out ${commit.sha}, expected the pushed commit ${commitSha}`);
+      }
+      // A detached checkout of an exact commit has no branch name; the request knows it
+      const branchName = branch ?? commit.branch;
+      const commitLabel = `${branchName ?? 'default branch'} @ ${commit.sha ?? 'unknown commit'}`;
 
       build.commitSha = commit.sha;
-      build.branch = commit.branch;
+      build.branch = branchName;
       build.steps.clone.status = BuildStepStatus.SUCCESS;
       build.steps.clone.logs = `Cloned ${commitLabel}`;
       build.logs += `Repository cloned: ${commitLabel}\n`;
@@ -185,6 +197,7 @@ export class BuildProcessor extends WorkerHost {
 
       this.logger.log(`Build completed: ${buildId} - artifact ${imageRef}`);
       await this.pruneOldArtifacts(imageName);
+      await this.autoDeploy(build);
       return { imageRef };
     } catch (error) {
       if (imageToDiscard) {
@@ -205,6 +218,28 @@ export class BuildProcessor extends WorkerHost {
       if (tempDir) {
         this.gitService.cleanupTempDir(tempDir);
       }
+    }
+  }
+
+  /**
+   * Project builds deploy automatically when the project says so. Uses the same
+   * claim + queue path as a manual deploy, so all its safeguards apply. A failure
+   * here never fails the build: the artifact is still good and can be deployed by hand.
+   */
+  private async autoDeploy(build: Build) {
+    if (!build.project) {
+      return;
+    }
+    const project = await this.projectModel.findById(build.project).select('autoDeploy name');
+    if (!project?.autoDeploy) {
+      return;
+    }
+    try {
+      build.logs += `🚀 Auto-deploy queued (project ${project.name})\n`;
+      await build.save();
+      await this.deployments.create({ buildId: build.id }, build.owner.toString());
+    } catch (error) {
+      this.logger.warn(`Auto-deploy of ${build.id} not queued: ${error.message}`);
     }
   }
 

@@ -3,6 +3,8 @@ import Home from './pages/Home';
 import Dashboard from './pages/Dashboard';
 import Logs from './pages/Logs';
 import Login from './pages/Login';
+import Projects from './pages/Projects';
+import ProjectDetail from './pages/ProjectDetail';
 import { AuthProvider, RequireAuth, useAuth } from './auth/AuthContext';
 import './App.css';
 import './pages/Login.css';
@@ -19,6 +21,9 @@ function NavBar() {
           <ul className="nav-menu">
             <li className="nav-item">
               <Link to="/" className="nav-link">Home</Link>
+            </li>
+            <li className="nav-item">
+              <Link to="/projects" className="nav-link">Projects</Link>
             </li>
             <li className="nav-item">
               <Link to="/dashboard" className="nav-link">Dashboard</Link>
@@ -47,6 +52,8 @@ function App() {
               <Route path="/" element={<RequireAuth><Home /></RequireAuth>} />
               <Route path="/dashboard" element={<RequireAuth><Dashboard /></RequireAuth>} />
               <Route path="/logs/:id" element={<RequireAuth><Logs /></RequireAuth>} />
+              <Route path="/projects" element={<RequireAuth><Projects /></RequireAuth>} />
+              <Route path="/projects/:id" element={<RequireAuth><ProjectDetail /></RequireAuth>} />
             </Routes>
           </main>
 

@@ -8,6 +8,18 @@ import { StartBuildDto } from './dto/start-build.dto';
 import { BuildStatus } from '../common/enums/build-status.enum';
 import { ArtifactStatus } from '../common/enums/artifact-status.enum';
 import { addJob, BUILD_JOB_OPTIONS, BUILD_QUEUE, BuildJobData } from '../queue/queue.constants';
+import { BuildConfigDto } from './dto/build-config.dto';
+import { BuildTrigger } from './schemas/build.schema';
+
+export interface NewBuild {
+  ownerId: string;
+  repoUrl: string;
+  config?: BuildConfigDto;
+  projectId?: string;
+  branch?: string | null;
+  commitSha?: string | null;
+  trigger: Partial<BuildTrigger> & { source: 'manual' | 'webhook' };
+}
 
 /**
  * API side of builds: records the build and hands it to the worker through the
@@ -23,18 +35,35 @@ export class BuildsService {
     @InjectQueue(BUILD_QUEUE) private readonly buildQueue: Queue<BuildJobData>,
   ) {}
 
+  /** Manual one-off build of a repository URL (POST /api/builds) */
+  startBuild(startBuildDto: StartBuildDto, ownerId: string) {
+    return this.createBuild({
+      ownerId,
+      repoUrl: startBuildDto.repoUrl,
+      config: startBuildDto.config,
+      trigger: { source: 'manual' },
+    });
+  }
+
   /**
-   * Record the build as `queued` and enqueue it. The job ID is the build ID, so
+   * Record a build as `queued` and enqueue it. The job ID is the build ID, so
    * the same build can never be queued twice (BullMQ ignores a duplicate ID).
+   * A webhook build with an already-seen delivery ID fails here with a
+   * duplicate-key error (unique index), which the webhook treats as "duplicate".
    */
-  async startBuild(startBuildDto: StartBuildDto, ownerId: string) {
-    const { repoUrl, config } = startBuildDto;
+  async createBuild(request: NewBuild) {
+    const { ownerId, repoUrl, config, projectId, branch, commitSha, trigger } = request;
 
     const build = await this.buildModel.create({
       owner: ownerId,
+      project: projectId ?? null,
       repoUrl,
+      branch: branch ?? null,
+      trigger: { ...trigger, commitSha: commitSha ?? null },
       status: BuildStatus.QUEUED,
-      logs: 'Build queued...\n',
+      logs:
+        `Build queued (${trigger.source}` +
+        `${branch ? `, branch ${branch}` : ''}${commitSha ? `, commit ${commitSha.slice(0, 7)}` : ''})...\n`,
     });
     const buildId = build._id.toString();
 
@@ -42,7 +71,13 @@ export class BuildsService {
       await addJob(
         this.buildQueue,
         'build',
-        { buildId, repoUrl, config: config ?? {} },
+        {
+          buildId,
+          repoUrl,
+          config: config ?? {},
+          branch: branch ?? null,
+          commitSha: commitSha ?? null,
+        },
         { ...BUILD_JOB_OPTIONS, jobId: buildId },
       );
     } catch (error) {
@@ -55,18 +90,20 @@ export class BuildsService {
       throw new ServiceUnavailableException('The build queue is unavailable; try again shortly');
     }
 
-    this.logger.log(`Queued build ${buildId} for ${repoUrl}`);
+    this.logger.log(`Queued build ${buildId} for ${repoUrl} (${trigger.source})`);
     return { message: 'Build queued', buildId, status: BuildStatus.QUEUED };
   }
 
   /**
    * Get all builds (sorted by most recent first)
    */
-  async findAll(ownerId: string) {
+  async findAll(ownerId: string, projectId?: string) {
     const builds = await this.buildModel
-      .find({ owner: ownerId })
+      .find({ owner: ownerId, ...(projectId ? { project: projectId } : {}) })
       .sort({ createdAt: -1 })
-      .select('repoUrl status commitSha branch artifact.status createdAt updatedAt')
+      .select(
+        'repoUrl project trigger status commitSha branch artifact.status deployInfo.state createdAt updatedAt',
+      )
       .limit(50) // Limit to last 50 builds
       .exec();
 

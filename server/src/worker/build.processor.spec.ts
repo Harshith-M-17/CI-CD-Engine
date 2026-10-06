@@ -38,9 +38,11 @@ describe('BuildProcessor retry policy', () => {
     buildModel.findById.mockResolvedValue(build);
     processor = new BuildProcessor(
       buildModel as never,
+      {} as never, // project model (unused: these builds have no project)
       git as never,
       docker as never,
       { get: () => undefined } as never,
+      {} as never, // deployments service
     );
   });
 

@@ -36,7 +36,12 @@ export class GitService {
    * killed if it runs longer than `timeoutMs`.
    * @returns Path to the cloned repository
    */
-  async cloneRepository(repoUrl: string, buildId: string, timeoutMs: number): Promise<string> {
+  async cloneRepository(
+    repoUrl: string,
+    buildId: string,
+    timeoutMs: number,
+    ref: { branch?: string | null; commitSha?: string | null } = {},
+  ): Promise<string> {
     const tempDir = path.join(this.workspaceRoot, buildId);
 
     try {
@@ -48,23 +53,30 @@ export class GitService {
         fs.rmSync(tempDir, { recursive: true, force: true });
       }
 
-      this.logger.log(`📥 Cloning repository: ${repoUrl}`);
-      await runCommand(
-        'git',
-        [
-          '-c',
-          'credential.helper=', // never use stored credentials, even if configured elsewhere
+      this.logger.log(`📥 Cloning ${repoUrl} (${ref.commitSha ?? ref.branch ?? 'default branch'})`);
+      const git = (args: string[], cwd?: string) =>
+        runCommand('git', ['-c', 'credential.helper=', ...args], { env: GIT_ENV, timeoutMs, cwd });
+
+      if (ref.commitSha) {
+        // Exactly the pushed commit, even if the branch has moved on since the push
+        fs.mkdirSync(tempDir);
+        await git(['init', '--quiet'], tempDir);
+        await git(['remote', 'add', 'origin', repoUrl], tempDir);
+        await git(['fetch', '--depth', '1', '--no-tags', 'origin', ref.commitSha], tempDir);
+        await git(['checkout', '--quiet', '--detach', 'FETCH_HEAD'], tempDir);
+      } else {
+        await git([
           'clone',
           '--depth',
           '1',
           '--single-branch',
           '--no-tags',
+          ...(ref.branch ? ['--branch', ref.branch] : []),
           '--', // everything after this is a positional argument, never an option
           repoUrl,
           tempDir,
-        ],
-        { env: GIT_ENV, timeoutMs },
-      );
+        ]);
+      }
 
       this.logger.log(`✅ Repository cloned successfully to ${tempDir}`);
       return tempDir;

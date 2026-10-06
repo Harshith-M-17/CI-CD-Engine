@@ -1,6 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Document, Types } from 'mongoose';
+import { Document, Types, Schema as MongooseSchema } from 'mongoose';
 import { BuildStatus } from '../../common/enums/build-status.enum';
 import { BuildStepStatus } from '../../common/enums/build-step-status.enum';
 import { ArtifactStatus } from '../../common/enums/artifact-status.enum';
@@ -74,6 +74,10 @@ export class DeployInfo {
   @Prop({ type: String, default: null })
   jobId: string | null;
 
+  @ApiPropertyOptional({ description: 'When this deployment was requested (newest request wins)' })
+  @Prop({ type: Date, default: null })
+  requestedAt: Date | null;
+
   @ApiPropertyOptional({ description: 'When the state last changed' })
   @Prop({ type: Date, default: null })
   stateChangedAt: Date | null;
@@ -108,6 +112,36 @@ export class DeployInfo {
 }
 
 export const DeployInfoSchema = SchemaFactory.createForClass(DeployInfo);
+
+/** What started a build: a person (manual) or a GitHub push (webhook) */
+@Schema({ _id: false })
+export class BuildTrigger {
+  @ApiProperty({ enum: ['manual', 'webhook'], default: 'manual' })
+  @Prop({ type: String, enum: ['manual', 'webhook'], default: 'manual' })
+  source: 'manual' | 'webhook';
+
+  @ApiPropertyOptional({ description: 'X-GitHub-Delivery (unique: a redelivery is ignored)' })
+  @Prop({ type: String, default: null })
+  deliveryId: string | null;
+
+  @ApiPropertyOptional({ description: 'Commit requested by the push (built exactly)' })
+  @Prop({ type: String, default: null })
+  commitSha: string | null;
+
+  @ApiPropertyOptional({ example: 'refs/heads/main' })
+  @Prop({ type: String, default: null })
+  ref: string | null;
+
+  @ApiPropertyOptional()
+  @Prop({ type: String, default: null })
+  pusher: string | null;
+
+  @ApiPropertyOptional({ description: 'First line of the head commit message' })
+  @Prop({ type: String, default: null })
+  message: string | null;
+}
+
+export const BuildTriggerSchema = SchemaFactory.createForClass(BuildTrigger);
 
 /**
  * Snapshot of the settings this build actually used, after auto-detection.
@@ -186,8 +220,15 @@ export const ArtifactSchema = SchemaFactory.createForClass(Artifact);
 @Schema({ timestamps: true })
 export class Build extends Document {
   /** Account that started the build; all build/deployment queries are scoped to it */
-  @Prop({ type: Types.ObjectId, ref: 'User', default: null, index: true })
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', default: null, index: true })
   owner: Types.ObjectId | null;
+
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Project', default: null, index: true })
+  project: Types.ObjectId | null;
+
+  @ApiProperty({ type: BuildTrigger })
+  @Prop({ type: BuildTriggerSchema, default: () => ({}) })
+  trigger: BuildTrigger;
 
   @ApiProperty({ description: 'GitHub repository URL' })
   @Prop({ required: true, trim: true })
@@ -237,6 +278,13 @@ export class Build extends Document {
 }
 
 export const BuildSchema = SchemaFactory.createForClass(Build);
+
+// Idempotent webhooks: GitHub redelivers with the same delivery ID, and this index
+// makes a second insert fail atomically (even for two simultaneous deliveries)
+BuildSchema.index(
+  { 'trigger.deliveryId': 1 },
+  { unique: true, partialFilterExpression: { 'trigger.deliveryId': { $type: 'string' } } },
+);
 
 // Supports the retention query: available artifacts of one image, newest first
 BuildSchema.index({ 'artifact.imageName': 1, 'artifact.status': 1, createdAt: -1 });

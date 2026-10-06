@@ -9,5 +9,6 @@ import { CommonModule } from '../common/common.module';
   imports: [MongooseModule.forFeature([{ name: Build.name, schema: BuildSchema }]), CommonModule],
   controllers: [BuildsController],
   providers: [BuildsService],
+  exports: [BuildsService],
 })
 export class BuildsModule {}

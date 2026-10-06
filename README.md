@@ -48,5 +48,5 @@ and set `MONGO_URI=mongodb://localhost:27017/deployforge`.
 Early stage. Works today: build → test → deploy of public Node.js repositories,
 with per-step status and logs; each successful build keeps a tested Docker image
 (artifact) that deploys reuse without rebuilding. Builds and deployments run in a
-separate worker fed by a Redis/BullMQ queue; accounts use JWT. Not yet: webhooks, live
-logs, health checks, or rollbacks.
+separate worker fed by a Redis/BullMQ queue; accounts use JWT; projects build and deploy
+automatically on GitHub push (signed webhooks). Not yet: live logs, health checks, rollbacks.

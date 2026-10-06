@@ -21,7 +21,7 @@ const claimedBuild = (deployInfo: Record<string, unknown> = {}) => ({
 const job = (action: string, id = JOB_ID) => ({ id, data: { buildId: BUILD_ID, action } }) as never;
 
 describe('DeploymentProcessor (worker)', () => {
-  const buildModel = { findById: jest.fn() };
+  const buildModel = { findById: jest.fn(), find: jest.fn() };
   const docker = {
     isDockerAvailable: jest.fn(),
     inspectImage: jest.fn(),
@@ -111,5 +111,52 @@ describe('DeploymentProcessor (worker)', () => {
     expect(docker.removeContainerIfExists).toHaveBeenCalledWith('c1');
     expect(build.deployInfo).toMatchObject({ state: 'deleted', containerId: null, url: null });
     expect(build.artifact.status).toBe('available');
+  });
+
+  describe('one live deployment per project', () => {
+    const project = 'p1';
+    const runningNew = () => {
+      const build = claimedBuild({ requestedAt: new Date(2000) });
+      Object.assign(build, { project, _id: 'b-new' });
+      docker.inspectImage.mockResolvedValue({ id: IMAGE_ID, sizeBytes: 1 });
+      docker.runContainer.mockResolvedValue({
+        containerId: 'c-new',
+        hostPort: '1',
+        url: 'u',
+        portMappings: '',
+      });
+      docker.getContainerState.mockResolvedValue({ status: 'running', exitCode: 0 });
+      return build;
+    };
+    const other = (state: string, requestedAt: number) => ({
+      id: `b-${requestedAt}`,
+      logs: '',
+      deployInfo: { state, containerId: `c-${requestedAt}`, requestedAt: new Date(requestedAt) },
+      save: jest.fn().mockResolvedValue(undefined),
+    });
+
+    it('retires the previous deployment only after the new one is running', async () => {
+      const build = runningNew();
+      const old = other('running', 1000);
+      buildModel.findById.mockResolvedValue(build);
+      buildModel.find.mockResolvedValue([old]);
+
+      await processor.process(job('deploy'));
+
+      expect(docker.removeContainerIfExists).toHaveBeenCalledWith('c-1000');
+      expect(old.deployInfo).toMatchObject({ state: 'deleted', containerId: null });
+      expect(build.deployInfo.state).toBe('running');
+    });
+
+    it('steps aside when a newer deploy of the project was requested', async () => {
+      const build = runningNew();
+      buildModel.findById.mockResolvedValue(build);
+      buildModel.find.mockResolvedValue([other('starting', 3000)]);
+
+      await processor.process(job('deploy'));
+
+      expect(docker.removeContainerIfExists).toHaveBeenCalledWith('c-new');
+      expect(build.deployInfo.state).toBe('deleted');
+    });
   });
 });

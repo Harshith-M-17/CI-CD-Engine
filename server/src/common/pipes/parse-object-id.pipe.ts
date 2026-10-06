@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, PipeTransform } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional, PipeTransform } from '@nestjs/common';
 
 const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
 
@@ -8,7 +8,13 @@ const OBJECT_ID_PATTERN = /^[a-f\d]{24}$/i;
  */
 @Injectable()
 export class ParseObjectIdPipe implements PipeTransform<string, string> {
+  // @Optional: when Nest creates the pipe by class (DI), nothing is injected → {}
+  constructor(@Optional() private readonly options: { optional?: boolean } = {}) {}
+
   transform(value: string): string {
+    if (this.options.optional && (value === undefined || value === '')) {
+      return undefined;
+    }
     if (typeof value !== 'string' || !OBJECT_ID_PATTERN.test(value)) {
       throw new BadRequestException(`"${value}" is not a valid id`);
     }

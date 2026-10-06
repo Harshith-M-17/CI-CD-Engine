@@ -64,6 +64,7 @@ export class DeploymentProcessor extends WorkerHost {
   private async deploy(build: Build): Promise<ActionOutcome> {
     const buildId = build.id;
     const { imageRef, imageId } = build.artifact;
+    const requestedAt = build.deployInfo.requestedAt;
 
     if (!(await this.dockerService.isDockerAvailable())) {
       throw new Error('Docker is not available. Cannot deploy to platform.');
@@ -101,6 +102,7 @@ export class DeploymentProcessor extends WorkerHost {
       state: outcome.state,
       error: outcome.error,
       jobId: build.deployInfo.jobId,
+      requestedAt,
       stateChangedAt: new Date(),
       containerPort,
       hostPort: run.hostPort || null,
@@ -123,7 +125,64 @@ export class DeploymentProcessor extends WorkerHost {
         `Deployed at: ${run.url}\nContainer: ${run.containerId}\n`;
     }
     await build.save();
+
+    if (outcome.state === DeploymentState.RUNNING && build.project) {
+      return this.enforceOneLiveDeployment(build, outcome);
+    }
     return outcome;
+  }
+
+  /**
+   * One live deployment per project. The new container is already running, so
+   * old ones are removed only now: a failed deploy never takes the old version
+   * down. If two deploys of a project race, the most recent REQUEST wins,
+   * whichever finishes first (comparing request times, not completion times).
+   */
+  private async enforceOneLiveDeployment(build: Build, outcome: ActionOutcome) {
+    const mine = build.deployInfo.requestedAt?.getTime() ?? 0;
+    const others = await this.buildModel.find({
+      project: build.project,
+      _id: { $ne: build._id },
+      'deployInfo.containerId': { $ne: null },
+      'deployInfo.state': { $ne: DeploymentState.DELETED },
+    });
+
+    const newer = others.find(
+      (other) =>
+        (other.deployInfo.requestedAt?.getTime() ?? 0) > mine &&
+        [DeploymentState.CREATED, DeploymentState.STARTING, DeploymentState.RUNNING].includes(
+          other.deployInfo.state,
+        ),
+    );
+    if (newer) {
+      // A later deploy request exists: step aside
+      await this.retire(build, `superseded by the newer deploy of build ${newer.id}`);
+      return { state: DeploymentState.DELETED, status: 'removed', error: null };
+    }
+
+    for (const old of others) {
+      // An old deployment with its own action in flight is left for that action to finish
+      if (!TRANSITIONAL_STATES.includes(old.deployInfo.state)) {
+        await this.retire(old, `replaced by build ${build.id}`);
+      }
+    }
+    return outcome;
+  }
+
+  private async retire(build: Build, reason: string) {
+    await this.dockerService.removeContainerIfExists(build.deployInfo.containerId);
+    Object.assign(build.deployInfo, {
+      state: DeploymentState.DELETED,
+      status: 'removed',
+      containerId: null,
+      url: null,
+      portMappings: null,
+      error: null,
+      stateChangedAt: new Date(),
+    });
+    build.logs += `\n♻️ Deployment ${reason}\n`;
+    await build.save();
+    this.logger.log(`Deployment ${build.id} ${reason}`);
   }
 
   private async lifecycle(build: Build, action: DeploymentAction): Promise<ActionOutcome> {

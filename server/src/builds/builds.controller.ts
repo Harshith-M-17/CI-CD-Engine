@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Body, Param, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Get, Post, Body, Param, HttpCode, HttpStatus, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiTags,
@@ -6,6 +6,7 @@ import {
   ApiResponse,
   ApiParam,
   ApiBody,
+  ApiQuery,
 } from '@nestjs/swagger';
 import { BuildsService } from './builds.service';
 import { StartBuildDto } from './dto/start-build.dto';
@@ -31,8 +32,12 @@ export class BuildsController {
   @Get()
   @ApiOperation({ summary: 'Get all builds (latest first, max 50)' })
   @ApiResponse({ status: 200, description: 'List of builds returned' })
-  async findAll(@CurrentUser() user: AuthUser) {
-    return this.buildsService.findAll(user.id);
+  @ApiQuery({ name: 'project', required: false, description: 'Only builds of this project' })
+  async findAll(
+    @CurrentUser() user: AuthUser,
+    @Query('project', new ParseObjectIdPipe({ optional: true })) project?: string,
+  ) {
+    return this.buildsService.findAll(user.id, project);
   }
 
   @Get(':id')

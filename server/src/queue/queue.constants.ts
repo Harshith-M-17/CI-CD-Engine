@@ -9,6 +9,10 @@ export interface BuildJobData {
   buildId: string;
   repoUrl: string;
   config: BuildConfigDto;
+  /** Branch to build (default branch when unset) */
+  branch?: string | null;
+  /** Exact commit to build (webhook pushes); takes precedence over the branch tip */
+  commitSha?: string | null;
 }
 
 export type DeploymentAction = 'deploy' | 'start' | 'restart' | 'stop' | 'delete';

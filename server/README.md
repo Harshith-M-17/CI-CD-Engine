@@ -74,6 +74,25 @@ React → API (main.ts) ── save build {queued} / claim deploy state ──�
   sweeps leftover clone folders and test containers, then starts consuming.
 - If Redis is down the API answers 503 within 5 s instead of hanging.
 
+## Projects + GitHub webhooks
+
+A project = GitHub repository + branch (+ build settings, auto-deploy flag).
+
+```
+git push → GitHub → POST /api/webhooks/github/:projectId   (public, HMAC-authenticated)
+  verify X-Hub-Signature-256 over the raw body → push event? configured branch? right repo?
+  → dedupe (same commit already built; same X-GitHub-Delivery = unique index) → queue build → 202
+worker: fetch exactly the pushed commit → build → test → artifact → auto-deploy (if enabled)
+deploy: new container running → previous container of the project removed (newest request wins)
+```
+
+- Create a project (`POST /api/projects`): the response contains the webhook URL and secret,
+  shown once. In GitHub: Settings → Webhooks → payload URL, content type `application/json`,
+  that secret, "Just the push event".
+- GitHub must reach the URL: set `PUBLIC_URL` (e.g. a tunnel such as `cloudflared` locally).
+- Builds record their trigger (`manual` / `webhook`, pusher, commit message).
+- Public repositories only (no GitHub OAuth / app).
+
 ## Authentication
 
 - Every route needs `Authorization: Bearer <accessToken>` unless marked `@Public()` (global guard).
@@ -108,6 +127,7 @@ npm run start:worker:dev     # worker (second terminal); restarts when the API r
 | `MONGO_URI` | yes | MongoDB connection string, including the database name |
 | `JWT_ACCESS_SECRET` | yes | Signs access tokens; at least 32 random characters |
 | `REDIS_URL` | no | Redis for the job queues (default `redis://localhost:6379`) |
+| `PUBLIC_URL` | no | Base URL GitHub uses for webhooks (default `http://localhost:5017`) |
 | `BUILD_CONCURRENCY` / `DEPLOY_CONCURRENCY` | no | Jobs one worker runs at once (default 2 / 4) |
 | `PORT` | no | API port (default 5000; the client's Vite proxy expects 5017) |
 | `MONGO_DB_NAME` | no | Overrides the database in `MONGO_URI` (e2e tests use `deployforge_e2e`) |
@@ -129,6 +149,11 @@ npm run start:worker:dev     # worker (second terminal); restarts when the API r
 | GET | `/api/builds` | Latest 50 builds |
 | GET | `/api/builds/:id` | Build details incl. step logs (400 malformed id, 404 unknown) |
 | POST | `/api/deployments` | Deploy a build's tested artifact: `{ "buildId": "..." }` (409 if a deploy is running or there is no available artifact) |
+| POST/GET | `/api/projects` | Create (returns webhook secret once) / list projects |
+| GET/PATCH | `/api/projects/:id` | Project details / change branch, auto-deploy, settings |
+| POST | `/api/projects/:id/builds` | Build the branch tip now |
+| POST | `/api/projects/:id/webhook-secret` | Rotate the webhook secret |
+| POST | `/api/webhooks/github/:projectId` | GitHub push webhook (public, signature-checked) |
 | GET | `/api/deployments` | Deployments (not deleted), state reconciled with Docker |
 | POST | `/api/deployments/:buildId/stop` \| `start` \| `restart` | Lifecycle actions (idempotent; 409 while another action is in progress) |
 | DELETE | `/api/deployments/:buildId` | Remove the container, keep the artifact (idempotent) |

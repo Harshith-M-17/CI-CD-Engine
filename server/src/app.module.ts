@@ -6,7 +6,10 @@ import { BuildsModule } from './builds/builds.module';
 import { DeploymentsModule } from './deployments/deployments.module';
 import { CommonModule } from './common/common.module';
 import { AppController } from './app.controller';
+import { DatabaseMigrationsService } from './database-migrations.service';
 import { AuthModule } from './auth/auth.module';
+import { ProjectsModule } from './projects/projects.module';
+import { WebhooksModule } from './webhooks/webhooks.module';
 
 @Module({
   imports: [
@@ -20,7 +23,10 @@ import { AuthModule } from './auth/auth.module';
     AuthModule,
     BuildsModule,
     DeploymentsModule,
+    ProjectsModule,
+    WebhooksModule,
   ],
   controllers: [AppController],
+  providers: [DatabaseMigrationsService],
 })
 export class AppModule {}

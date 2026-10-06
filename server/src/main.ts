@@ -4,7 +4,8 @@ import { AppModule } from './app.module';
 import { configureApp } from './app.setup';
 
 async function bootstrap() {
-  const app = await NestFactory.create(AppModule);
+  // rawBody: webhook signatures are verified over the exact bytes GitHub sent
+  const app = await NestFactory.create(AppModule, { rawBody: true });
 
   // CORS + global validation pipe
   configureApp(app);
@@ -22,6 +23,8 @@ async function bootstrap() {
     .addTag('Health', 'Health check endpoint')
     .addTag('Builds', 'Build management endpoints')
     .addTag('Deployments', 'Deployment management endpoints')
+    .addTag('Projects', 'Repositories + branches that DeployForge builds')
+    .addTag('Webhooks', 'GitHub push webhooks')
     .build();
 
   const document = SwaggerModule.createDocument(app, swaggerConfig);

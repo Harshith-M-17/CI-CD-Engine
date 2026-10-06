@@ -184,3 +184,25 @@ export const logout = async () => {
     setAccessToken(null);
   }
 };
+
+// --- Projects (repository + branch, built on push via webhook) -------------
+const call = async (request, fallback) => {
+  try {
+    return (await request()).data;
+  } catch (error) {
+    throw toApiError(error, fallback);
+  }
+};
+
+export const getProjects = () => call(() => apiClient.get('/projects'), 'Failed to load projects');
+export const getProject = (id) => call(() => apiClient.get(`/projects/${id}`), 'Failed to load project');
+export const createProject = (project) =>
+  call(() => apiClient.post('/projects', project), 'Failed to create project');
+export const updateProject = (id, changes) =>
+  call(() => apiClient.patch(`/projects/${id}`, changes), 'Failed to update project');
+export const rotateWebhookSecret = (id) =>
+  call(() => apiClient.post(`/projects/${id}/webhook-secret`), 'Failed to rotate secret');
+export const buildProject = (id) =>
+  call(() => apiClient.post(`/projects/${id}/builds`), 'Failed to start build');
+export const getProjectBuilds = (id) =>
+  call(() => apiClient.get('/builds', { params: { project: id } }), 'Failed to load builds');

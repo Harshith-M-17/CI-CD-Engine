@@ -1,5 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { Document, Types } from 'mongoose';
+import { Document, Types, Schema as MongooseSchema } from 'mongoose';
 
 /**
  * One refresh token = one session. Only the SHA-256 of the token is stored, so a
@@ -7,7 +7,7 @@ import { Document, Types } from 'mongoose';
  */
 @Schema({ timestamps: true })
 export class Session extends Document {
-  @Prop({ type: Types.ObjectId, ref: 'User', required: true, index: true })
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'User', required: true, index: true })
   user: Types.ObjectId;
 
   @Prop({ required: true, unique: true })

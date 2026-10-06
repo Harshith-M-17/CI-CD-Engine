@@ -3,6 +3,9 @@ import { Type } from 'class-transformer';
 import { IsNotEmpty, IsOptional, IsString, Matches, ValidateNested } from 'class-validator';
 import { BuildConfigDto } from './build-config.dto';
 
+/** Only https://github.com/<owner>/<repo>[.git][/] (anchored at both ends) */
+export const GITHUB_REPO_URL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/?$/;
+
 export class StartBuildDto {
   @ApiProperty({
     description: 'GitHub repository URL to build',
@@ -10,8 +13,7 @@ export class StartBuildDto {
   })
   @IsString()
   @IsNotEmpty()
-  // Anchored at both ends: only https://github.com/<owner>/<repo>[.git][/] is accepted
-  @Matches(/^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/?$/, {
+  @Matches(GITHUB_REPO_URL, {
     message: 'Invalid GitHub repository URL (expected https://github.com/<owner>/<repo>)',
   })
   repoUrl: string;

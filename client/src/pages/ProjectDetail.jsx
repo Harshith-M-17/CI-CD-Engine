@@ -1,0 +1,135 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { buildProject, getProject, getProjectBuilds, rotateWebhookSecret, updateProject } from '../api';
+import WebhookSetup from '../components/WebhookSetup';
+import './Projects.css';
+
+const ACTIVE = ['queued', 'in-progress'];
+
+function TriggerBadge({ trigger }) {
+  if (trigger?.source === 'webhook') {
+    return <span className="trigger-badge webhook" title={trigger.message || ''}>🔔 push{trigger.pusher ? ` by ${trigger.pusher}` : ''}</span>;
+  }
+  return <span className="trigger-badge manual">👤 manual</span>;
+}
+
+function ProjectDetail() {
+  const { id } = useParams();
+  const [project, setProject] = useState(null);
+  const [builds, setBuilds] = useState([]);
+  const [webhook, setWebhook] = useState(null);
+  const [branch, setBranch] = useState('');
+  const [message, setMessage] = useState('');
+
+  const load = useCallback(async () => {
+    try {
+      const [p, b] = await Promise.all([getProject(id), getProjectBuilds(id)]);
+      setProject(p.project);
+      setBuilds(b.builds);
+      return b.builds;
+    } catch (err) {
+      setMessage(err.error);
+      return [];
+    }
+  }, [id]);
+
+  // Poll faster while a build of this project is queued or running
+  useEffect(() => {
+    let timer;
+    const tick = async () => {
+      const current = await load();
+      timer = setTimeout(tick, current.some((b) => ACTIVE.includes(b.status)) ? 3000 : 15000);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, [load]);
+
+  useEffect(() => {
+    if (project) setBranch(project.branch);
+  }, [project]);
+
+  const run = async (action, success) => {
+    setMessage('');
+    try {
+      await action();
+      setMessage(success);
+      load();
+    } catch (err) {
+      setMessage(`❌ ${err.error}`);
+    }
+  };
+
+  if (!project) return <div className="projects-page"><p>{message || 'Loading…'}</p></div>;
+
+  return (
+    <div className="projects-page">
+      <Link to="/projects">← Projects</Link>
+      <h1>{project.name}</h1>
+      <p className="muted">
+        <a href={project.repoUrl} target="_blank" rel="noopener noreferrer">{project.repoUrl}</a> · branch <code>{project.branch}</code>
+      </p>
+
+      <div className="build-info-card">
+        <p>
+          Live deployment:{' '}
+          {project.liveDeployment?.deployInfo?.url ? (
+            <a href={project.liveDeployment.deployInfo.url} target="_blank" rel="noopener noreferrer">
+              {project.liveDeployment.deployInfo.url}
+            </a>
+          ) : '—'}
+          {project.liveDeployment?.commitSha && <> (commit <code>{project.liveDeployment.commitSha.slice(0, 7)}</code>)</>}
+        </p>
+        <div className="project-actions">
+          <button onClick={() => run(() => buildProject(id), '✅ Build queued')}>▶️ Build now</button>
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={project.autoDeploy}
+              onChange={(e) => run(() => updateProject(id, { autoDeploy: e.target.checked }), '✅ Saved')}
+            />
+            Auto-deploy
+          </label>
+          <span>
+            Branch <input value={branch} onChange={(e) => setBranch(e.target.value)} size={12} />
+            <button disabled={branch === project.branch} onClick={() => run(() => updateProject(id, { branch }), '✅ Branch saved')}>Save</button>
+          </span>
+        </div>
+        {message && <p>{message}</p>}
+      </div>
+
+      <div className="build-info-card">
+        <h3>Webhook</h3>
+        <p>Payload URL: <code>{project.webhookUrl}</code></p>
+        {webhook ? (
+          <WebhookSetup webhook={webhook} />
+        ) : (
+          <button
+            onClick={() =>
+              window.confirm('Create a new secret? GitHub deliveries signed with the old one will be rejected.') &&
+              run(async () => setWebhook((await rotateWebhookSecret(id)).webhook), '✅ New secret created — update it in GitHub')
+            }
+          >
+            🔑 Rotate secret
+          </button>
+        )}
+      </div>
+
+      <h2>Build history</h2>
+      <div className="build-history">
+        {builds.map((b) => (
+          <Link key={b._id} to={`/logs/${b._id}`} className="history-row">
+            <span className={`status-badge status-${b.status}`}>{b.status}</span>
+            <TriggerBadge trigger={b.trigger} />
+            <code>{(b.commitSha || b.trigger?.commitSha || '').slice(0, 7) || '—'}</code>
+            <span className="history-message">{b.trigger?.message || ''}</span>
+            <span className="muted">{b.deployInfo?.state ? `deploy: ${b.deployInfo.state}` : ''}</span>
+            <span className="muted">{new Date(b.createdAt).toLocaleString()}</span>
+          </Link>
+        ))}
+        {builds.length === 0 && <p className="muted">No builds yet. Push to {project.branch} or click Build now.</p>}
+      </div>
+    </div>
+  );
+}
+
+export default ProjectDetail;

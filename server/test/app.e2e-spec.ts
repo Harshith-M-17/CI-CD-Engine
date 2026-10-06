@@ -1,3 +1,4 @@
+import { createHmac } from 'crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
@@ -11,6 +12,7 @@ import { configureApp } from './../src/app.setup';
 import { Build } from './../src/builds/schemas/build.schema';
 import { User } from './../src/auth/schemas/user.schema';
 import { Session } from './../src/auth/schemas/session.schema';
+import { Project } from './../src/projects/schemas/project.schema';
 import { BuildStatus } from './../src/common/enums/build-status.enum';
 
 const run = Date.now();
@@ -39,7 +41,7 @@ describe('DeployForge API (e2e)', () => {
       imports: [AppModule],
     }).compile();
 
-    app = moduleFixture.createNestApplication();
+    app = moduleFixture.createNestApplication({ rawBody: true });
     configureApp(app);
     await app.init();
     http = app.getHttpServer();
@@ -58,6 +60,7 @@ describe('DeployForge API (e2e)', () => {
     const ids = [aliceId, bobId].filter(Boolean);
     await app.get<Model<Build>>(getModelToken(Build.name)).deleteMany({ owner: { $in: ids } });
     await app.get<Model<Session>>(getModelToken(Session.name)).deleteMany({ user: { $in: ids } });
+    await app.get<Model<Project>>(getModelToken(Project.name)).deleteMany({ owner: { $in: ids } });
     await app.get<Model<User>>(getModelToken(User.name)).deleteMany({ _id: { $in: ids } });
     await app.close();
   });
@@ -218,6 +221,126 @@ describe('DeployForge API (e2e)', () => {
         .send({ buildId: id })
         .expect(409);
       expect(res.body.message).toMatch(/no deployable artifact/);
+    });
+  });
+
+  describe('projects + GitHub webhooks', () => {
+    const repoUrl = 'https://github.com/owner/repo';
+    const sha = (n: number) => String(n).repeat(40).slice(0, 40);
+    let projectId: string;
+    let secret: string;
+
+    /** Exactly what GitHub sends: JSON body + HMAC of those bytes */
+    const deliver = (
+      event: string,
+      payload: object,
+      { delivery = `d-${Math.random()}`, key = secret, id = projectId } = {},
+    ) => {
+      const body = JSON.stringify(payload);
+      return request(http)
+        .post(`/api/webhooks/github/${id}`)
+        .set('Content-Type', 'application/json')
+        .set('X-GitHub-Event', event)
+        .set('X-GitHub-Delivery', delivery)
+        .set(
+          'X-Hub-Signature-256',
+          `sha256=${createHmac('sha256', key).update(body).digest('hex')}`,
+        )
+        .send(body);
+    };
+    const push = (after: string, ref = 'refs/heads/main', repo = repoUrl) => ({
+      ref,
+      after,
+      deleted: false,
+      repository: { html_url: repo },
+      pusher: { name: 'alice' },
+      head_commit: { message: 'Add feature\n\nDetails' },
+    });
+
+    beforeAll(async () => {
+      const res = await asAlice(request(http).post('/api/projects'))
+        .send({ name: 'demo', repoUrl, branch: 'main' })
+        .expect(201);
+      projectId = res.body.project.id;
+      secret = res.body.webhook.secret;
+      expect(secret).toMatch(/^[0-9a-f]{64}$/);
+      expect(res.body.webhook.url).toMatch(new RegExp(`/api/webhooks/github/${projectId}$`));
+    });
+
+    afterAll(async () => {
+      const queue = app.get<Queue>(getQueueToken(BUILD_QUEUE));
+      for (const job of await queue.getJobs(['waiting'])) {
+        if (job.data.repoUrl === repoUrl) await job.remove();
+      }
+    });
+
+    it('never returns the webhook secret after creation, and hides projects from other users', async () => {
+      const res = await asAlice(request(http).get(`/api/projects/${projectId}`)).expect(200);
+      expect(JSON.stringify(res.body)).not.toContain(secret);
+      await asBob(request(http).get(`/api/projects/${projectId}`)).expect(404);
+    });
+
+    it('answers GitHub ping', async () => {
+      const res = await deliver('ping', { zen: 'Keep it simple' }).expect(202);
+      expect(res.body).toEqual({ status: 'ok', message: 'pong' });
+    });
+
+    it('rejects forged or misaddressed deliveries with 401', async () => {
+      await deliver('push', push(sha(1)), { key: 'wrong-secret' }).expect(401);
+      await deliver('push', push(sha(1)), { id: '507f1f77bcf86cd799439011' }).expect(401);
+      await request(http)
+        .post(`/api/webhooks/github/${projectId}`)
+        .set('Content-Type', 'application/json')
+        .set('X-GitHub-Event', 'push')
+        .send(push(sha(1)))
+        .expect(401); // no signature at all
+    });
+
+    it('requires JSON deliveries', async () => {
+      await request(http)
+        .post(`/api/webhooks/github/${projectId}`)
+        .set('Content-Type', 'application/x-www-form-urlencoded')
+        .send('payload=%7B%7D')
+        .expect(415);
+    });
+
+    it('ignores other branches and refuses other repositories', async () => {
+      const other = await deliver('push', push(sha(1), 'refs/heads/feature')).expect(202);
+      expect(other.body.status).toBe('ignored');
+      await deliver('push', push(sha(1), 'refs/heads/main', 'https://github.com/evil/repo')).expect(
+        400,
+      );
+    });
+
+    it('queues a build of exactly the pushed commit, recorded as webhook-triggered', async () => {
+      const res = await deliver('push', push(sha(2)), { delivery: 'delivery-A' }).expect(202);
+      expect(res.body.status).toBe('queued');
+
+      const job = await app.get<Queue>(getQueueToken(BUILD_QUEUE)).getJob(res.body.buildId);
+      expect(job.data).toMatchObject({ commitSha: sha(2), branch: 'main' });
+
+      const build = await asAlice(request(http).get(`/api/builds/${res.body.buildId}`)).expect(200);
+      expect(build.body.build.trigger).toMatchObject({
+        source: 'webhook',
+        deliveryId: 'delivery-A',
+        commitSha: sha(2),
+        pusher: 'alice',
+        message: 'Add feature',
+      });
+      const list = await asAlice(request(http).get(`/api/builds?project=${projectId}`)).expect(200);
+      expect(list.body.builds.map((b) => b._id)).toContain(res.body.buildId);
+    });
+
+    it('deduplicates: same commit → skipped, same delivery ID → duplicate', async () => {
+      const sameCommit = await deliver('push', push(sha(2)), { delivery: 'delivery-B' }).expect(
+        202,
+      );
+      expect(sameCommit.body.status).toBe('skipped');
+
+      const redelivery = await deliver('push', push(sha(3)), { delivery: 'delivery-A' }).expect(
+        202,
+      );
+      expect(redelivery.body.status).toBe('duplicate');
     });
   });
 });

@@ -5,6 +5,8 @@ import { DatabaseModule } from '../database';
 import { QueueModule } from '../queue/queue.module';
 import { CommonModule } from '../common/common.module';
 import { Build, BuildSchema } from '../builds/schemas/build.schema';
+import { Project, ProjectSchema } from '../projects/schemas/project.schema';
+import { DeploymentsService } from '../deployments/deployments.service';
 import { DeploymentSyncService } from '../deployments/deployment-sync.service';
 import { BuildProcessor } from './build.processor';
 import { DeploymentProcessor } from './deployment.processor';
@@ -21,8 +23,18 @@ import { WorkerBootstrapService } from './worker-bootstrap.service';
     // The worker keeps retrying its Redis connection instead of failing fast
     QueueModule.register({ failFast: false }),
     CommonModule,
-    MongooseModule.forFeature([{ name: Build.name, schema: BuildSchema }]),
+    MongooseModule.forFeature([
+      { name: Build.name, schema: BuildSchema },
+      { name: Project.name, schema: ProjectSchema },
+    ]),
   ],
-  providers: [BuildProcessor, DeploymentProcessor, DeploymentSyncService, WorkerBootstrapService],
+  providers: [
+    BuildProcessor,
+    DeploymentProcessor,
+    DeploymentSyncService,
+    // Shared with the API: auto-deploys use the same claim + enqueue path as manual ones
+    DeploymentsService,
+    WorkerBootstrapService,
+  ],
 })
 export class WorkerModule {}

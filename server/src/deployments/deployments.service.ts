@@ -103,6 +103,7 @@ export class DeploymentsService {
           'deployInfo.state': DeploymentState.CREATED,
           'deployInfo.stateChangedAt': new Date(),
           'deployInfo.jobId': jobId,
+          'deployInfo.requestedAt': new Date(),
         },
       },
       { new: true },
