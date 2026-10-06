@@ -9,8 +9,8 @@ function Home() {
   const navigate = useNavigate();
 
   // Errors propagate to BuildForm, which displays them
-  const handleBuildSubmit = async (repoUrl) => {
-    const result = await startBuild(repoUrl);
+  const handleBuildSubmit = async (repoUrl, config) => {
+    const result = await startBuild(repoUrl, config);
     setSuccessMessage(`✅ Build started successfully! Build ID: ${result.buildId}`);
 
     // Redirect to dashboard after 2 seconds

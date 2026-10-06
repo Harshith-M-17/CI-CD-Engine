@@ -14,8 +14,8 @@ fi
 # Check Node.js version
 echo "📦 Checking Node.js version..."
 NODE_VERSION=$(node -v | cut -d'v' -f2 | cut -d'.' -f1)
-if [ "$NODE_VERSION" -lt 20 ]; then
-    echo "⚠️  Warning: Node.js 20+ is recommended. You have $(node -v)"
+if [ "$NODE_VERSION" -lt 22 ]; then
+    echo "⚠️  Warning: Node.js 22+ is recommended. You have $(node -v)"
 else
     echo "✅ Node.js version: $(node -v)"
 fi

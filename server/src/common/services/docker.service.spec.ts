@@ -1,51 +1,77 @@
-import { detectNpmScripts, formatLabelArgs } from './docker.service';
+import { appRunArgs, buildImageArgs, ROLE_LABEL, testRunArgs } from './docker.service';
 
-describe('formatLabelArgs', () => {
-  it('formats OCI labels with URL values', () => {
-    expect(
-      formatLabelArgs({
-        'org.opencontainers.image.source': 'https://github.com/owner/repo',
-        'dev.deployforge.build-id': '6ac48e22dda317540b5ba49e',
-      }),
-    ).toBe(
-      '--label org.opencontainers.image.source=https://github.com/owner/repo ' +
-        '--label dev.deployforge.build-id=6ac48e22dda317540b5ba49e',
-    );
-  });
+const limits = { memory: '1g', cpus: '1', pidsLimit: 512 };
+const IMAGE_ID = 'sha256:abc';
 
-  it('refuses values containing shell metacharacters', () => {
-    expect(() => formatLabelArgs({ key: 'value; rm -rf /' })).toThrow(/unsafe label value/);
-    expect(() => formatLabelArgs({ 'key=x $(whoami)': 'v' })).toThrow(/unsafe label key/);
+/** Value following `flag` in an argument list */
+const valueOf = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+
+describe('buildImageArgs', () => {
+  it('passes the Dockerfile, tag, labels and context as separate arguments', () => {
+    const args = buildImageArgs({
+      contextDir: '/tmp/My Repo; rm -rf /',
+      dockerfile: 'Dockerfile.deployforge',
+      imageRef: 'deployforge/o/r:abc-123',
+      labels: { 'org.opencontainers.image.source': 'https://github.com/o/r' },
+    });
+    expect(args.slice(0, 2)).toEqual(['build', '--progress=plain']);
+    expect(valueOf(args, '--file')).toBe('/tmp/My Repo; rm -rf /Dockerfile.deployforge');
+    expect(valueOf(args, '--tag')).toBe('deployforge/o/r:abc-123');
+    expect(valueOf(args, '--label')).toBe('org.opencontainers.image.source=https://github.com/o/r');
+    // A path with shell metacharacters is a single argument, never parsed by a shell
+    expect(args[args.length - 1]).toBe('/tmp/My Repo; rm -rf /');
   });
 });
 
-describe('detectNpmScripts', () => {
-  it('returns no commands when there are no scripts', () => {
-    expect(detectNpmScripts({})).toEqual({ startCommand: null, testCommand: null });
-    expect(detectNpmScripts(undefined)).toEqual({ startCommand: null, testCommand: null });
+describe('testRunArgs', () => {
+  const args = testRunArgs({
+    image: IMAGE_ID,
+    testCommand: 'npm test',
+    containerName: 'deployforge-test-1',
+    buildId: '1',
+    limits,
   });
 
-  it('detects start and test scripts', () => {
-    expect(detectNpmScripts({ start: 'node index.js', test: 'jest' })).toEqual({
-      startCommand: 'npm run start',
-      testCommand: 'npm test',
-    });
+  it('runs the local image only, with a name and role label for cleanup', () => {
+    expect(args).toContain('--pull=never');
+    expect(valueOf(args, '--name')).toBe('deployforge-test-1');
+    expect(args).toContain(`${ROLE_LABEL}=test`);
   });
 
-  it('prefers `test` over test:unit and test:e2e', () => {
-    const scripts = { test: 'jest', 'test:unit': 'jest unit', 'test:e2e': 'jest e2e' };
-    expect(detectNpmScripts(scripts).testCommand).toBe('npm test');
+  it('applies resource limits and CI environment', () => {
+    expect(valueOf(args, '--memory')).toBe('1g');
+    expect(valueOf(args, '--pids-limit')).toBe('512');
+    expect(args).toContain('CI=true');
   });
 
-  it('falls back to test:unit, then test:e2e', () => {
-    expect(detectNpmScripts({ 'test:unit': 'jest', 'test:e2e': 'jest e2e' }).testCommand).toBe(
-      'npm run test:unit',
-    );
-    expect(detectNpmScripts({ 'test:e2e': 'jest e2e' }).testCommand).toBe('npm run test:e2e');
+  it('runs the command through sh -c inside the container, after the image', () => {
+    expect(valueOf(args, '--entrypoint')).toBe('sh');
+    expect(args.slice(-3)).toEqual([IMAGE_ID, '-c', 'npm test']);
+  });
+});
+
+describe('appRunArgs', () => {
+  const args = appRunArgs({
+    image: IMAGE_ID,
+    containerName: 'platform-1',
+    hostPort: 50000,
+    containerPort: 8080,
+    buildId: '1',
+    limits,
   });
 
-  it("ignores npm init's placeholder test script", () => {
-    const scripts = { test: 'echo "Error: no test specified" && exit 1' };
-    expect(detectNpmScripts(scripts).testCommand).toBeNull();
+  it('runs detached with an init process and no image pulls', () => {
+    expect(args).toEqual(expect.arrayContaining(['--detach', '--init', '--pull=never']));
+  });
+
+  it('tells the app its port and publishes it on localhost only', () => {
+    expect(args).toContain('PORT=8080');
+    expect(valueOf(args, '--publish')).toBe('127.0.0.1:50000:8080');
+  });
+
+  it('applies resource limits and ends with the image', () => {
+    expect(valueOf(args, '--cpus')).toBe('1');
+    expect(args).toContain(`${ROLE_LABEL}=app`);
+    expect(args[args.length - 1]).toBe(IMAGE_ID);
   });
 });

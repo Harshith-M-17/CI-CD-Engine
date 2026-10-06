@@ -1,7 +1,23 @@
 import { Injectable, Logger } from '@nestjs/common';
-import simpleGit from 'simple-git';
 import * as fs from 'fs';
 import * as path from 'path';
+import { runCommand } from '../utils/run-command';
+
+/** Folder names this service creates: <buildId> or deploy-<buildId> (legacy) */
+const WORKSPACE_ENTRY = /^(deploy-)?[a-f\d]{24}$/;
+
+/**
+ * Environment for every git command. Builds must not borrow the host user's git
+ * setup: no global/system config (url rewrites, credential helpers such as the
+ * macOS keychain) and no interactive prompts that would hang a build.
+ */
+const GIT_ENV: NodeJS.ProcessEnv = {
+  ...process.env,
+  GIT_TERMINAL_PROMPT: '0',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GCM_INTERACTIVE: 'never',
+};
 
 @Injectable()
 export class GitService {
@@ -16,17 +32,15 @@ export class GitService {
   );
 
   /**
-   * Clone a GitHub repository to a temporary directory
-   * @param repoUrl - The GitHub repository URL
-   * @param buildId - Unique build ID to create a unique temp folder
+   * Shallow-clone a public repository into the workspace. The git process is
+   * killed if it runs longer than `timeoutMs`.
    * @returns Path to the cloned repository
    */
-  async cloneRepository(repoUrl: string, buildId: string): Promise<string> {
+  async cloneRepository(repoUrl: string, buildId: string, timeoutMs: number): Promise<string> {
     const tempDir = path.join(this.workspaceRoot, buildId);
 
     try {
       this.logger.log(`📂 Creating temp directory: ${tempDir}`);
-
       fs.mkdirSync(this.workspaceRoot, { recursive: true });
 
       // A crashed earlier run can leave this folder behind; git refuses to clone into it
@@ -35,16 +49,31 @@ export class GitService {
       }
 
       this.logger.log(`📥 Cloning repository: ${repoUrl}`);
-      const git = simpleGit();
-
-      // Clone with timeout and depth limit for faster cloning
-      await git.clone(repoUrl, tempDir, ['--depth', '1', '--single-branch']);
+      await runCommand(
+        'git',
+        [
+          '-c',
+          'credential.helper=', // never use stored credentials, even if configured elsewhere
+          'clone',
+          '--depth',
+          '1',
+          '--single-branch',
+          '--no-tags',
+          '--', // everything after this is a positional argument, never an option
+          repoUrl,
+          tempDir,
+        ],
+        { env: GIT_ENV, timeoutMs },
+      );
 
       this.logger.log(`✅ Repository cloned successfully to ${tempDir}`);
       return tempDir;
     } catch (error) {
       this.logger.error(`❌ Error cloning repository:`, error.message);
-      throw new Error(`Failed to clone repository: ${error.message}`);
+      // git prints the real reason (e.g. "repository not found") on stderr
+      const detail = error.output?.trim() ? `\n${error.output.trim()}` : '';
+      this.cleanupTempDir(tempDir);
+      throw new Error(`Failed to clone repository: ${error.message}${detail}`);
     }
   }
 
@@ -55,14 +84,31 @@ export class GitService {
    */
   async getHeadCommit(repoDir: string): Promise<{ sha: string | null; branch: string | null }> {
     try {
-      const git = simpleGit(repoDir);
-      const sha = (await git.revparse(['HEAD'])).trim();
-      const branch = (await git.revparse(['--abbrev-ref', 'HEAD'])).trim();
+      const git = (...args: string[]) =>
+        runCommand('git', ['-C', repoDir, ...args], { env: GIT_ENV, timeoutMs: 15000 });
+      const sha = (await git('rev-parse', 'HEAD')).stdout.trim();
+      const branch = (await git('rev-parse', '--abbrev-ref', 'HEAD')).stdout.trim();
       return { sha, branch: branch === 'HEAD' ? null : branch };
     } catch (error) {
       this.logger.warn(`Could not read HEAD commit in ${repoDir}: ${error.message}`);
       return { sha: null, branch: null };
     }
+  }
+
+  /**
+   * Remove clone folders left behind by builds that were killed (e.g. by a
+   * restart). Only folder names this service creates are touched, so pointing
+   * BUILD_WORKSPACE_DIR at a shared directory cannot delete unrelated files.
+   */
+  sweepWorkspace(): number {
+    if (!fs.existsSync(this.workspaceRoot)) {
+      return 0;
+    }
+    const stale = fs.readdirSync(this.workspaceRoot).filter((name) => WORKSPACE_ENTRY.test(name));
+    for (const name of stale) {
+      fs.rmSync(path.join(this.workspaceRoot, name), { recursive: true, force: true });
+    }
+    return stale.length;
   }
 
   /**

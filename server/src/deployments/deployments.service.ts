@@ -7,7 +7,9 @@ import {
   Logger,
   NotFoundException,
   OnApplicationBootstrap,
+  UnprocessableEntityException,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Build } from '../builds/schemas/build.schema';
@@ -17,17 +19,24 @@ import { ArtifactStatus } from '../common/enums/artifact-status.enum';
 import { CreateDeploymentDto } from './dto/create-deployment.dto';
 import { RefreshDeploymentDto } from './dto/refresh-deployment.dto';
 import { DockerService } from '../common/services/docker.service';
+import { DEFAULT_CONTAINER_PORT } from '../builds/build-config';
 
 const INTERRUPTED_MESSAGE = 'Interrupted: the server restarted while this deployment was running';
 
 @Injectable()
 export class DeploymentsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(DeploymentsService.name);
+  /** How long a new container must stay up before the deploy counts as started */
+  private readonly startupGraceMs: number;
 
   constructor(
     @InjectModel(Build.name) private readonly buildModel: Model<Build>,
     private readonly dockerService: DockerService,
-  ) {}
+    config: ConfigService,
+  ) {
+    const configured = Number(config.get('DEPLOY_STARTUP_GRACE_MS'));
+    this.startupGraceMs = Number.isNaN(configured) || configured < 0 ? 3000 : configured;
+  }
 
   /**
    * A deploy still `running` at startup was killed by a restart; mark it failed
@@ -100,19 +109,27 @@ export class DeploymentsService implements OnApplicationBootstrap {
       await build.save();
 
       const containerName = `platform-${buildId}`;
-      const containerPort = 3000;
-      const runResult = await this.dockerService.runDockerContainer(
-        imageId,
+      // Builds from before Phase 3 have no stored config; they were built for port 3000
+      const containerPort = build.config?.containerPort ?? DEFAULT_CONTAINER_PORT;
+      const runResult = await this.dockerService.runContainer({
+        image: imageId,
         containerName,
         containerPort,
-      );
+        buildId,
+      });
+
+      // Liveness check: an app that crashes on startup is a failed deploy, not a
+      // success. ("Running" is not "ready": HTTP health checks come in Phase 12.)
+      await new Promise((resolve) => setTimeout(resolve, this.startupGraceMs));
+      const state = await this.dockerService.getContainerState(runResult.containerId);
 
       // Persist deployment info, including exactly which artifact is running
-      build.steps.deploy.status = BuildStepStatus.SUCCESS;
-      build.steps.deploy.logs = `Deployed ${imageRef} at ${runResult.url} (container: ${runResult.containerId})`;
       build.deployInfo = {
         url: runResult.url,
         containerId: runResult.containerId,
+        containerName,
+        status: state?.status ?? 'missing',
+        containerPort,
         hostPort: runResult.hostPort || null,
         portMappings: runResult.portMappings || null,
         deployedAt: new Date(),
@@ -120,6 +137,17 @@ export class DeploymentsService implements OnApplicationBootstrap {
         imageId,
         commitSha: build.commitSha,
       };
+
+      if (state?.status !== 'running') {
+        const containerLogs = await this.dockerService.getContainerLogs(runResult.containerId);
+        throw new UnprocessableEntityException(
+          `The app stopped right after starting (container ${state?.status ?? 'missing'}, ` +
+            `exit code ${state?.exitCode ?? 'unknown'}). Last log lines:\n${containerLogs.trim()}`,
+        );
+      }
+
+      build.steps.deploy.status = BuildStepStatus.SUCCESS;
+      build.steps.deploy.logs = `Deployed ${imageRef} at ${runResult.url} (container: ${runResult.containerId})`;
       build.logs +=
         `\n\n=== DEPLOY ===\nArtifact: ${imageRef} (${imageId})\n` +
         `Deployed at: ${runResult.url}\nContainer: ${runResult.containerId}\n`;
@@ -217,7 +245,9 @@ export class DeploymentsService implements OnApplicationBootstrap {
       }
 
       const info = await this.dockerService.inspectContainerPorts(containerId);
+      const state = await this.dockerService.getContainerState(containerId);
 
+      build.deployInfo.status = state?.status ?? 'missing';
       build.deployInfo.hostPort = info.hostPort;
       build.deployInfo.url = info.url;
       build.deployInfo.portMappings = info.portMappings;

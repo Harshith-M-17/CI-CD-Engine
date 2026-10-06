@@ -20,7 +20,7 @@ React SPA (Vite :3000) ──/api proxy──► NestJS API (:5017) ──► Mo
 
 ## Run locally
 
-Requirements: Node.js 20+, Docker (daemon running), MongoDB (local or Atlas), Git.
+Requirements: Node.js 22+, Docker (daemon running), MongoDB (local or Atlas), Git.
 
 ```bash
 # API

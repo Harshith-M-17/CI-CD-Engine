@@ -4,37 +4,50 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { Build } from './schemas/build.schema';
 import { StartBuildDto } from './dto/start-build.dto';
+import { BuildConfigDto } from './dto/build-config.dto';
+import { describeConfig, inspectRepo, resolveBuildConfig } from './build-config';
+import { writeNodeDockerfile } from './node-dockerfile';
 import { BuildStatus } from '../common/enums/build-status.enum';
 import { BuildStepStatus } from '../common/enums/build-step-status.enum';
 import { ArtifactStatus } from '../common/enums/artifact-status.enum';
 import { GitService } from '../common/services/git.service';
-import { DockerService } from '../common/services/docker.service';
-import { withTimeout } from '../common/utils/with-timeout';
+import { DockerService, ROLE_LABEL } from '../common/services/docker.service';
 import { imageNameForRepo, imageTagForBuild } from '../common/utils/image-naming';
 
 type BuildStepName = 'clone' | 'build' | 'test';
 
 const BUILD_STEPS: BuildStepName[] = ['clone', 'build', 'test'];
-const STEP_TIMEOUT_MS = 600000; // 10 minutes per step
 const DEFAULT_ARTIFACT_RETENTION = 5;
 const INTERRUPTED_MESSAGE = 'Interrupted: the server restarted while this build was running';
+
+/** Per-step limits; the git/docker process is killed when one is exceeded */
+const DEFAULT_TIMEOUTS_MS = { clone: 5 * 60_000, build: 15 * 60_000, test: 10 * 60_000 };
 
 @Injectable()
 export class BuildsService implements OnApplicationBootstrap {
   private readonly logger = new Logger(BuildsService.name);
+  private readonly timeouts: typeof DEFAULT_TIMEOUTS_MS;
 
   constructor(
     @InjectModel(Build.name) private readonly buildModel: Model<Build>,
     private readonly gitService: GitService,
     private readonly dockerService: DockerService,
     private readonly config: ConfigService,
-  ) {}
+  ) {
+    const ms = (key: string, fallback: number) => Number(this.config.get(key)) || fallback;
+    this.timeouts = {
+      clone: ms('CLONE_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.clone),
+      build: ms('BUILD_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.build),
+      test: ms('TEST_TIMEOUT_MS', DEFAULT_TIMEOUTS_MS.test),
+    };
+  }
 
   /**
    * Builds run inside this process, so a build still `in-progress` at startup was
    * killed by a restart and will never finish. Mark it failed so clients stop
-   * treating it as active, and discard any half-built image. (A job queue with a
-   * worker replaces this in Phase 9.)
+   * treating it as active, and discard what it left behind: a half-built image,
+   * its clone folder and any test container. (A job queue with a worker replaces
+   * this in Phase 9.)
    */
   async onApplicationBootstrap() {
     const interrupted = await this.buildModel.find({ status: BuildStatus.IN_PROGRESS });
@@ -61,13 +74,26 @@ export class BuildsService implements OnApplicationBootstrap {
     if (interrupted.length > 0) {
       this.logger.warn(`Marked ${interrupted.length} interrupted build(s) as failed`);
     }
+
+    const folders = this.gitService.sweepWorkspace();
+    if (folders > 0) {
+      this.logger.warn(`Removed ${folders} leftover clone folder(s)`);
+    }
+    try {
+      const containers = await this.dockerService.removeContainersByLabel(`${ROLE_LABEL}=test`);
+      if (containers > 0) {
+        this.logger.warn(`Removed ${containers} leftover test container(s)`);
+      }
+    } catch (error) {
+      this.logger.warn(`Could not check for leftover test containers: ${error.message}`);
+    }
   }
 
   /**
    * Start a new build process
    */
   async startBuild(startBuildDto: StartBuildDto) {
-    const { repoUrl } = startBuildDto;
+    const { repoUrl, config } = startBuildDto;
 
     try {
       // Create a new build record in database
@@ -81,7 +107,7 @@ export class BuildsService implements OnApplicationBootstrap {
       this.logger.log(`Starting build for: ${repoUrl} (Build ID: ${build._id})`);
 
       // Process build asynchronously
-      this.processBuildInBackground(build._id.toString(), repoUrl);
+      this.processBuildInBackground(build._id.toString(), repoUrl, config ?? {});
 
       return {
         message: 'Build started',
@@ -95,10 +121,14 @@ export class BuildsService implements OnApplicationBootstrap {
   }
 
   /**
-   * Background pipeline: clone → build the artifact image once → test that exact
-   * image (by ID) → keep it as the build's deployable artifact.
+   * Background pipeline: clone → resolve settings → build the artifact image once
+   * → test that exact image (by ID) → keep it as the build's deployable artifact.
    */
-  private async processBuildInBackground(buildId: string, repoUrl: string) {
+  private async processBuildInBackground(
+    buildId: string,
+    repoUrl: string,
+    requested: BuildConfigDto,
+  ) {
     let tempDir: string;
     let currentStep: BuildStepName | null = null;
     // An image that exists but is not (yet) a valid artifact; removed if the build fails
@@ -114,11 +144,7 @@ export class BuildsService implements OnApplicationBootstrap {
       currentStep = 'clone';
       await this.markStepRunning(build, 'clone', 'Cloning repository...');
 
-      tempDir = await withTimeout(
-        this.gitService.cloneRepository(repoUrl, buildId),
-        STEP_TIMEOUT_MS,
-        'Clone operation timed out after 10 minutes',
-      );
+      tempDir = await this.gitService.cloneRepository(repoUrl, buildId, this.timeouts.clone);
       const commit = await this.gitService.getHeadCommit(tempDir);
       const commitLabel = `${commit.branch ?? 'default branch'} @ ${commit.sha ?? 'unknown commit'}`;
 
@@ -129,30 +155,42 @@ export class BuildsService implements OnApplicationBootstrap {
       build.logs += `Repository cloned: ${commitLabel}\n`;
       await build.save();
 
-      // Step 2: Build the artifact image (the only docker build for this code)
+      // Step 2: Resolve settings, then build the artifact image (the only docker build)
       currentStep = 'build';
+      const facts = inspectRepo(tempDir);
+      const { config, sources } = resolveBuildConfig(requested, facts);
+      build.config = config;
+
       const imageName = imageNameForRepo(repoUrl);
       const imageTag = imageTagForBuild(buildId, commit.sha);
       const imageRef = `${imageName}:${imageTag}`;
       build.artifact.imageName = imageName;
       build.artifact.imageTag = imageTag;
       build.artifact.imageRef = imageRef;
+      build.logs += `${describeConfig(config, sources, requested)}\n`;
       await this.markStepRunning(build, 'build', `Building Docker image ${imageRef}...`);
 
       if (!(await this.dockerService.isDockerAvailable())) {
         throw new Error('Docker is not available. Please install Docker and ensure it is running.');
       }
 
+      const dockerfile =
+        config.runtime === 'node'
+          ? await writeNodeDockerfile(tempDir, config, facts)
+          : 'Dockerfile';
+
       imageToDiscard = imageRef;
-      const buildResult = await withTimeout(
-        this.dockerService.buildDockerImage(tempDir, imageRef, {
+      const buildLogs = await this.dockerService.buildImage({
+        contextDir: tempDir,
+        dockerfile,
+        imageRef,
+        labels: {
           'org.opencontainers.image.source': repoUrl,
           'org.opencontainers.image.revision': commit.sha ?? 'unknown',
           'dev.deployforge.build-id': buildId,
-        }),
-        STEP_TIMEOUT_MS,
-        'Build operation timed out after 10 minutes',
-      );
+        },
+        timeoutMs: this.timeouts.build,
+      });
 
       // The tag is a movable label; the content-addressed ID is what we test and deploy
       const image = await this.dockerService.inspectImage(imageRef);
@@ -163,32 +201,37 @@ export class BuildsService implements OnApplicationBootstrap {
       build.artifact.sizeBytes = image.sizeBytes;
 
       build.steps.build.status = BuildStepStatus.SUCCESS;
-      build.steps.build.logs = buildResult.logs;
-      build.logs += `=== BUILD LOGS ===\n${buildResult.logs}\nBuilt ${imageRef} (${image.id})\n\n`;
+      build.steps.build.logs = buildLogs;
+      build.logs += `=== BUILD LOGS ===\n${buildLogs}\nBuilt ${imageRef} (${image.id})\n\n`;
       await build.save();
 
       // Step 3: Run tests inside the exact image that will be deployed
-      if (buildResult.testCommand) {
+      if (config.testCommand) {
         currentStep = 'test';
         await this.markStepRunning(
           build,
           'test',
-          `Running tests (${buildResult.testCommand}) in image ${image.id}...`,
+          `Running tests (${config.testCommand}) in image ${image.id}...`,
         );
 
-        const testLogs = await withTimeout(
-          this.dockerService.runDockerTests(image.id, buildResult.testCommand),
-          STEP_TIMEOUT_MS,
-          'Test operation timed out after 10 minutes',
-        );
+        const testLogs = await this.dockerService.runTests({
+          image: image.id,
+          testCommand: config.testCommand,
+          buildId,
+          timeoutMs: this.timeouts.test,
+        });
 
         build.steps.test.status = BuildStepStatus.SUCCESS;
         build.steps.test.logs = testLogs;
         build.logs += `=== TEST LOGS ===\n${testLogs}\n\n`;
       } else {
+        const reason =
+          sources.testCommand === 'configured'
+            ? 'Tests disabled in build settings'
+            : 'No test script found in package.json';
         build.steps.test.status = BuildStepStatus.SKIPPED;
-        build.steps.test.logs = 'No test script found in package.json - skipping tests';
-        build.logs += '⚠️ No test script found - skipping tests\n';
+        build.steps.test.logs = `${reason} - skipping tests`;
+        build.logs += `⚠️ ${reason} - skipping tests\n`;
       }
 
       // The image passed: keep it as this build's deployable artifact

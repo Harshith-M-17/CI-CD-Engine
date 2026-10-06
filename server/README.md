@@ -56,7 +56,7 @@ marked failed on the next startup (a queue + worker replaces this later).
 
 ## Prerequisites
 
-- Node.js 20+
+- Node.js 22+ (apps are built on Node 24 LTS by default)
 - MongoDB (local or Atlas)
 - Docker, with the daemon running
 - Git
@@ -76,13 +76,16 @@ npm run start:dev      # http://localhost:5017, Swagger at /api/docs
 | `MONGO_DB_NAME` | no | Overrides the database in `MONGO_URI` (e2e tests use `deployforge_e2e`) |
 | `BUILD_WORKSPACE_DIR` | no | Where repos are cloned (default `./temp-builds`) |
 | `ARTIFACT_RETENTION` | no | Artifacts kept per repository (default 5) |
+| `CLONE_TIMEOUT_MS` / `BUILD_TIMEOUT_MS` / `TEST_TIMEOUT_MS` | no | Step limits; the process is killed when exceeded |
+| `CONTAINER_MEMORY` / `CONTAINER_CPUS` | no | Caps for test and app containers (default `1g` / `1`) |
+| `DEPLOY_STARTUP_GRACE_MS` | no | Container must still be running after this long (default 3000) |
 
 ## API
 
 | Method | Route | Description |
 |---|---|---|
 | GET | `/` | Health check |
-| POST | `/api/builds` | Start a build: `{ "repoUrl": "https://github.com/<owner>/<repo>" }` → 202 + `buildId` |
+| POST | `/api/builds` | Start a build: `{ "repoUrl": "...", "config"?: { runtime, nodeVersion, installCommand, buildCommand, testCommand, startCommand, containerPort } }` → 202. Unset settings are auto-detected; `""` skips a step |
 | GET | `/api/builds` | Latest 50 builds |
 | GET | `/api/builds/:id` | Build details incl. step logs (400 malformed id, 404 unknown) |
 | POST | `/api/deployments` | Deploy a build's tested artifact: `{ "buildId": "..." }` (409 if a deploy is running or there is no available artifact) |

@@ -23,10 +23,10 @@ const toApiError = (error, fallback) => {
   return { error: message || data?.error || fallback };
 };
 
-// Start a new build
-export const startBuild = async (repoUrl) => {
+// Start a new build; `config` holds optional build settings (unset = auto-detect)
+export const startBuild = async (repoUrl, config) => {
   try {
-    const response = await apiClient.post('/builds', { repoUrl });
+    const response = await apiClient.post('/builds', { repoUrl, config });
     return response.data;
   } catch (error) {
     throw toApiError(error, 'Failed to start build');

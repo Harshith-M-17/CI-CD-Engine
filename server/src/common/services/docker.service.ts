@@ -1,55 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { exec } from 'child_process';
-import { promisify } from 'util';
-import * as fs from 'fs';
-import * as path from 'path';
+import { ConfigService } from '@nestjs/config';
 import * as net from 'net';
+import * as path from 'path';
+import { CommandError, runCommand } from '../utils/run-command';
 
-const execPromise = promisify(exec);
-
-interface BuildResult {
-  logs: string;
-  /** Command to run the repo's tests inside the image, or null if it has none */
-  testCommand: string | null;
-}
-
-export interface NpmScripts {
-  startCommand: string | null;
-  testCommand: string | null;
-}
-
-// `npm init` writes this placeholder test script, which always exits 1
-const NPM_PLACEHOLDER_TEST = /no test specified/i;
-
-/**
- * Pick the start/test commands from a package.json `scripts` object.
- * `test` is preferred because it is the npm convention; `test:unit` and
- * `test:e2e` are fallbacks (e2e suites often need services a build container lacks).
- */
-export function detectNpmScripts(scripts: Record<string, string> = {}): NpmScripts {
-  const isRealScript = (name: string) =>
-    typeof scripts[name] === 'string' && !NPM_PLACEHOLDER_TEST.test(scripts[name]);
-
-  const testScript = ['test', 'test:unit', 'test:e2e'].find(isRealScript);
-
-  return {
-    startCommand: scripts.start ? 'npm run start' : null,
-    testCommand: testScript ? (testScript === 'test' ? 'npm test' : `npm run ${testScript}`) : null,
-  };
-}
-
-interface ContainerInfo {
-  containerId: string;
-  hostPort: string;
-  url: string;
-  portMappings?: string;
-}
-
-interface PortInspectInfo {
-  hostPort: string;
-  url: string;
-  portMappings: string;
-}
+/** Label marking containers DeployForge created, so leftovers can be found later */
+export const ROLE_LABEL = 'dev.deployforge.role';
 
 export interface ImageInfo {
   /** Content-addressed image ID, e.g. sha256:4f3c... */
@@ -57,110 +13,182 @@ export interface ImageInfo {
   sizeBytes: number;
 }
 
-// Values interpolated into shell commands must not contain shell metacharacters.
-// (Phase 3 replaces exec() strings with argument arrays, removing the shell entirely.)
-const SHELL_SAFE = /^[A-Za-z0-9._:/@-]+$/;
-
-function assertShellSafe(value: string, what: string): string {
-  if (!SHELL_SAFE.test(value)) {
-    throw new Error(`Refusing unsafe ${what} in docker command: ${JSON.stringify(value)}`);
-  }
-  return value;
+export interface ContainerInfo {
+  containerId: string;
+  hostPort: string;
+  url: string;
+  portMappings: string;
 }
 
-/** `--label key=value ...` for docker build; key and value are each validated */
-export function formatLabelArgs(labels: Record<string, string>): string {
-  return Object.entries(labels)
-    .map(
-      ([key, value]) =>
-        `--label ${assertShellSafe(key, 'label key')}=${assertShellSafe(value, 'label value')}`,
-    )
-    .join(' ');
+export interface ContainerState {
+  status: string; // running | exited | created | restarting | paused | dead
+  exitCode: number;
+}
+
+interface PortInspectInfo {
+  hostPort: string | null;
+  url: string | null;
+  portMappings: string;
+}
+
+/** Per-container caps, so one app or test suite cannot starve the host */
+export interface ResourceLimits {
+  memory: string;
+  cpus: string;
+  pidsLimit: number;
+}
+
+// Deployed apps are reachable from this machine only (a reverse proxy comes in Phase 14)
+const BIND_ADDRESS = '127.0.0.1';
+
+const limitArgs = ({ memory, cpus, pidsLimit }: ResourceLimits) => [
+  '--memory',
+  memory,
+  '--cpus',
+  cpus,
+  '--pids-limit',
+  String(pidsLimit),
+];
+
+const labelArgs = (labels: Record<string, string>) =>
+  Object.entries(labels).flatMap(([key, value]) => ['--label', `${key}=${value}`]);
+
+export function buildImageArgs(options: {
+  contextDir: string;
+  dockerfile: string;
+  imageRef: string;
+  labels: Record<string, string>;
+}): string[] {
+  return [
+    'build',
+    // Plain line-by-line logs instead of BuildKit's TTY animation
+    '--progress=plain',
+    '--file',
+    // Absolute: a relative --file is resolved against the CLI's cwd, not the context
+    path.join(options.contextDir, options.dockerfile),
+    '--tag',
+    options.imageRef,
+    ...labelArgs(options.labels),
+    options.contextDir,
+  ];
+}
+
+export function testRunArgs(options: {
+  image: string;
+  testCommand: string;
+  containerName: string;
+  buildId: string;
+  limits: ResourceLimits;
+}): string[] {
+  return [
+    'run',
+    '--rm',
+    '--pull=never', // only ever run the local artifact, never fetch a same-named image
+    '--name',
+    options.containerName, // named, so it can be removed if the test run times out
+    ...labelArgs({ [ROLE_LABEL]: 'test', 'dev.deployforge.build-id': options.buildId }),
+    ...limitArgs(options.limits),
+    // CI=true makes tools like react-scripts run once instead of in watch mode
+    '--env',
+    'CI=true',
+    '--env',
+    'NODE_ENV=test',
+    // Run the command with sh regardless of the image's own ENTRYPOINT
+    '--entrypoint',
+    'sh',
+    options.image,
+    '-c',
+    options.testCommand,
+  ];
+}
+
+export function appRunArgs(options: {
+  image: string;
+  containerName: string;
+  hostPort: number;
+  containerPort: number;
+  buildId: string;
+  limits: ResourceLimits;
+}): string[] {
+  return [
+    'run',
+    '--detach',
+    '--pull=never',
+    '--init', // tiny init as PID 1: forwards signals, reaps zombie processes
+    '--name',
+    options.containerName,
+    ...labelArgs({ [ROLE_LABEL]: 'app', 'dev.deployforge.build-id': options.buildId }),
+    ...limitArgs(options.limits),
+    // The app is told which port to listen on, so it always matches the published port
+    '--env',
+    `PORT=${options.containerPort}`,
+    '--env',
+    'NODE_ENV=production',
+    '--publish',
+    `${BIND_ADDRESS}:${options.hostPort}:${options.containerPort}`,
+    options.image,
+  ];
+}
+
+/** Error with the tail of the command output, so build/test logs show the real reason */
+function failure(prefix: string, error: CommandError): Error {
+  const output = (error.output ?? '').trim();
+  const tail = output.length > 8000 ? `...${output.slice(-8000)}` : output;
+  return new Error(`${prefix}: ${error.message}${tail ? `\n\n${tail}` : ''}`);
 }
 
 @Injectable()
 export class DockerService {
   private readonly logger = new Logger(DockerService.name);
+  private readonly limits: ResourceLimits;
+
+  constructor(config: ConfigService) {
+    this.limits = {
+      memory: config.get<string>('CONTAINER_MEMORY') || '1g',
+      cpus: config.get<string>('CONTAINER_CPUS') || '1',
+      pidsLimit: 512,
+    };
+  }
 
   /**
-   * Check if Docker is available
+   * Check that the Docker daemon (not just the CLI) is reachable
    */
   async isDockerAvailable(): Promise<boolean> {
     try {
-      await execPromise('docker --version');
+      await runCommand('docker', ['version', '--format', '{{.Server.Version}}'], {
+        timeoutMs: 15000,
+      });
       return true;
     } catch (error) {
-      this.logger.error('❌ Docker is not available:', error.message);
+      this.logger.error('❌ Docker daemon is not available:', error.message);
       return false;
     }
   }
 
   /**
-   * Build Docker image from repository, tagged `imageRef` and stamped with `labels`
-   * (OCI metadata such as the source commit, readable later with `docker inspect`)
+   * Build an image from `contextDir` using `dockerfile`, tagged `imageRef` and
+   * stamped with `labels`. BuildKit stops the build if this client is killed.
+   * @returns build logs
    */
-  async buildDockerImage(
-    tempDir: string,
-    imageRef: string,
-    labels: Record<string, string> = {},
-  ): Promise<BuildResult> {
+  async buildImage(options: {
+    contextDir: string;
+    dockerfile: string;
+    imageRef: string;
+    labels: Record<string, string>;
+    timeoutMs: number;
+  }): Promise<string> {
+    this.logger.log(`🐳 Building Docker image: ${options.imageRef}`);
     try {
-      this.logger.log(`🐳 Building Docker image: ${imageRef}`);
-
-      const { startCommand, testCommand } = detectNpmScripts(this.readPackageScripts(tempDir));
-
-      // Check if Dockerfile exists
-      const dockerfilePath = path.join(tempDir, 'Dockerfile');
-      if (!fs.existsSync(dockerfilePath)) {
-        // Choose CMD: prefer startCommand for deployed runtime, fallback to a simple echo if none
-        const cmdForDockerfile = startCommand
-          ? startCommand.split(' ')
-          : ['sh', '-c', 'echo "No start script; container will exit"'];
-
-        // Auto-generate a simple Dockerfile for Node.js projects
-        const dockerfileContent = `FROM node:18
-WORKDIR /app
-COPY package*.json ./
-RUN npm install
-COPY . .
-EXPOSE 3000
-CMD ${JSON.stringify(cmdForDockerfile)}
-`;
-        await fs.promises.writeFile(dockerfilePath, dockerfileContent, 'utf8');
-        this.logger.log(`⚡ Dockerfile not found. Auto-generated Dockerfile at: ${dockerfilePath}`);
-      }
-
-      const tag = assertShellSafe(imageRef, 'image reference');
-      // --progress=plain: readable line-by-line logs instead of BuildKit's TTY animation
-      const buildCommand = `docker build --progress=plain -t ${tag} ${formatLabelArgs(labels)} "${tempDir}"`;
-      const { stdout, stderr } = await execPromise(buildCommand, {
-        maxBuffer: 1024 * 1024 * 10, // 10MB buffer
-        // BuildKit (Docker's default builder) keeps no intermediate images, so failed
-        // builds leave no dangling <none> images behind, unlike the legacy builder
+      const { output } = await runCommand('docker', buildImageArgs(options), {
+        timeoutMs: options.timeoutMs,
+        // BuildKit keeps no intermediate images, so failed builds leave no dangling ones
         env: { ...process.env, DOCKER_BUILDKIT: '1' },
       });
-
-      const logs = `${stdout}\n${stderr}`;
       this.logger.log(`✅ Docker image built successfully`);
-      return { logs, testCommand };
+      return output;
     } catch (error) {
       this.logger.error(`❌ Error building Docker image:`, error.message);
-      throw new Error(`Docker build failed: ${error.message}`);
-    }
-  }
-
-  /**
-   * Read `scripts` from the repo's package.json ({} if there is no package.json)
-   */
-  private readPackageScripts(tempDir: string): Record<string, string> {
-    const packageJsonPath = path.join(tempDir, 'package.json');
-    if (!fs.existsSync(packageJsonPath)) {
-      return {};
-    }
-    try {
-      return JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')).scripts || {};
-    } catch (error) {
-      throw new Error(`package.json is not valid JSON: ${error.message}`);
+      throw failure('Docker build failed', error);
     }
   }
 
@@ -169,13 +197,15 @@ CMD ${JSON.stringify(cmdForDockerfile)}
    */
   async inspectImage(imageRef: string): Promise<ImageInfo | null> {
     try {
-      const { stdout } = await execPromise(
-        `docker image inspect --format '{{.Id}} {{.Size}}' ${assertShellSafe(imageRef, 'image reference')}`,
+      const { stdout } = await runCommand(
+        'docker',
+        ['image', 'inspect', '--format', '{{.Id}} {{.Size}}', imageRef],
+        { timeoutMs: 30000 },
       );
       const [id, size] = stdout.trim().split(' ');
       return { id, sizeBytes: Number(size) };
     } catch (error) {
-      if (/No such image/i.test(error.message)) {
+      if (/No such image/i.test(error.output ?? '')) {
         return null;
       }
       throw error;
@@ -189,13 +219,14 @@ CMD ${JSON.stringify(cmdForDockerfile)}
    */
   async removeImage(imageRef: string): Promise<'removed' | 'missing' | 'in-use'> {
     try {
-      await execPromise(`docker rmi ${assertShellSafe(imageRef, 'image reference')}`);
+      await runCommand('docker', ['rmi', imageRef], { timeoutMs: 60000 });
       return 'removed';
     } catch (error) {
-      if (/No such image/i.test(error.message)) {
+      const output = error.output ?? '';
+      if (/No such image/i.test(output)) {
         return 'missing';
       }
-      if (/conflict|being used/i.test(error.message)) {
+      if (/conflict|being used/i.test(output)) {
         return 'in-use';
       }
       throw error;
@@ -203,56 +234,122 @@ CMD ${JSON.stringify(cmdForDockerfile)}
   }
 
   /**
-   * Run tests in Docker container by overriding the image CMD with `testCommand`
-   * (one of the fixed commands produced by detectNpmScripts).
-   * `image` should be the image ID, so the tested image is exactly the deployed one.
+   * Force-remove an image (used for failed or interrupted builds)
    */
-  async runDockerTests(image: string, testCommand: string): Promise<string> {
+  async cleanupDockerImage(imageRef: string): Promise<void> {
     try {
-      this.logger.log(`🧪 Running tests in Docker container: ${testCommand}`);
-
-      // --pull=never: only ever run the local artifact, never fetch a same-named image
-      const runCommand = `docker run --rm --pull=never ${assertShellSafe(image, 'image')} ${testCommand}`;
-
-      const { stdout, stderr } = await execPromise(runCommand, {
-        maxBuffer: 1024 * 1024 * 10, // 10MB buffer
-        timeout: 300000, // 5 minutes timeout
-      });
-
-      const logs = `${stdout}\n${stderr}`;
-      this.logger.log(`✅ Tests completed successfully`);
-      return logs;
-    } catch (error) {
-      this.logger.error(`❌ Tests failed:`, error.message);
-      throw new Error(`Tests failed: ${error.message}`);
-    }
-  }
-
-  /**
-   * Clean up Docker image
-   */
-  async cleanupDockerImage(imageName: string): Promise<void> {
-    try {
-      this.logger.log(`🧹 Cleaning up Docker image: ${imageName}`);
-      await execPromise(`docker rmi -f ${imageName}`);
+      this.logger.log(`🧹 Cleaning up Docker image: ${imageRef}`);
+      await runCommand('docker', ['rmi', '--force', imageRef], { timeoutMs: 60000 });
       this.logger.log(`✅ Docker image removed`);
     } catch (error) {
       // A failed build may never have produced the image; nothing to clean up then
-      if (!/No such image/i.test(error.message)) {
+      if (!/No such image/i.test(error.output ?? '')) {
         this.logger.error(`⚠️ Error cleaning up Docker image:`, error.message);
       }
     }
   }
 
   /**
-   * Run a Docker container from an image and return the public URL (published port)
+   * Run `testCommand` inside `image` (an image ID, so the tested image is exactly
+   * the deployed one). On timeout, killing the docker client does NOT stop the
+   * container, so the named container is removed explicitly.
+   * @returns test output
    */
-  async runDockerContainer(
-    imageName: string,
-    containerName: string,
-    containerPort = 3000,
-  ): Promise<ContainerInfo> {
-    return this.runDockerContainerWithPort(imageName, containerName, containerPort);
+  async runTests(options: {
+    image: string;
+    testCommand: string;
+    buildId: string;
+    timeoutMs: number;
+  }): Promise<string> {
+    const containerName = `deployforge-test-${options.buildId}`;
+    this.logger.log(`🧪 Running tests in ${containerName}: ${options.testCommand}`);
+    try {
+      const { output } = await runCommand(
+        'docker',
+        testRunArgs({ ...options, containerName, limits: this.limits }),
+        { timeoutMs: options.timeoutMs },
+      );
+      this.logger.log(`✅ Tests completed successfully`);
+      return output;
+    } catch (error) {
+      this.logger.error(`❌ Tests failed:`, error.message);
+      if (error.timedOut) {
+        await this.removeContainerIfExists(containerName);
+      }
+      throw failure('Tests failed', error);
+    }
+  }
+
+  /**
+   * Start a container from `image` on a free host port (bound to 127.0.0.1).
+   * Any container with the same name (a previous deploy) is replaced.
+   */
+  async runContainer(options: {
+    image: string;
+    containerName: string;
+    containerPort: number;
+    buildId: string;
+  }): Promise<ContainerInfo> {
+    const { image, containerName, containerPort } = options;
+    this.logger.log(
+      `▶️ Running container ${containerName} from image ${image} (container port ${containerPort})`,
+    );
+
+    // Container names are unique, so a previous deploy of the same build would
+    // make `docker run --name` fail. Replace it to keep deploys idempotent.
+    await this.removeContainerIfExists(containerName);
+
+    const hostPort = await this.getFreePort();
+    let containerId: string;
+    try {
+      const { stdout } = await runCommand(
+        'docker',
+        appRunArgs({ ...options, hostPort, limits: this.limits }),
+        { timeoutMs: 60000 },
+      );
+      containerId = stdout.trim();
+    } catch (error) {
+      throw failure('Failed to start container', error);
+    }
+
+    const { portMappings } = await this.inspectContainerPorts(containerId);
+    const url = `http://localhost:${hostPort}`;
+    this.logger.log(`✅ Container started: ${containerId} -> ${url}`);
+    return { containerId, hostPort: String(hostPort), url, portMappings };
+  }
+
+  /**
+   * Current state of a container, or null if it does not exist
+   */
+  async getContainerState(containerId: string): Promise<ContainerState | null> {
+    try {
+      const { stdout } = await runCommand(
+        'docker',
+        ['container', 'inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', containerId],
+        { timeoutMs: 15000 },
+      );
+      const [status, exitCode] = stdout.trim().split(' ');
+      return { status, exitCode: Number(exitCode) };
+    } catch (error) {
+      if (/No such container/i.test(error.output ?? '')) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Last `tail` lines of a container's stdout/stderr
+   */
+  async getContainerLogs(containerId: string, tail = 50): Promise<string> {
+    try {
+      const { output } = await runCommand('docker', ['logs', '--tail', String(tail), containerId], {
+        timeoutMs: 15000,
+      });
+      return output;
+    } catch (error) {
+      return `(could not read container logs: ${error.message})`;
+    }
   }
 
   /**
@@ -270,82 +367,40 @@ CMD ${JSON.stringify(cmdForDockerfile)}
   }
 
   /**
-   * Run container mapping a specific container port to a free host port
-   */
-  private async runDockerContainerWithPort(
-    imageName: string,
-    containerName: string,
-    containerPort: number | string = 3000,
-  ): Promise<ContainerInfo> {
-    try {
-      this.logger.log(
-        `▶️ Running container ${containerName} from image ${imageName} mapping container port ${containerPort}`,
-      );
-
-      const hostPort = await this.getFreePort();
-
-      // Container names are unique, so a previous deploy of the same build would
-      // make `docker run --name` fail. Replace it to keep deploys idempotent.
-      await this.removeContainerIfExists(containerName);
-
-      // Run detached and publish a specific host port to container port.
-      // --pull=never: only ever run the local artifact, never fetch a same-named image
-      const runCmd =
-        `docker run -d --pull=never --name ${assertShellSafe(containerName, 'container name')} ` +
-        `-p ${hostPort}:${containerPort} ${assertShellSafe(imageName, 'image')}`;
-      const { stdout: runOut } = await execPromise(runCmd);
-      const containerId = runOut.trim();
-
-      // Give Docker a moment to initialize
-      await new Promise((r) => setTimeout(r, 500));
-
-      // Get published port mappings for informational purposes
-      let portMappings = '';
-      try {
-        const { stdout: portOut } = await execPromise(`docker port ${containerId}`);
-        portMappings = portOut.trim();
-      } catch (err) {
-        // ignore
-      }
-
-      const url = `http://localhost:${hostPort}`;
-      this.logger.log(`✅ Container started: ${containerId} -> ${url}`);
-      return { containerId, hostPort: String(hostPort), url, portMappings };
-    } catch (error) {
-      this.logger.error('❌ Failed to run Docker container with port mapping:', error.message);
-      throw new Error(`Failed to run Docker container: ${error.message}`);
-    }
-  }
-
-  /**
-   * Stop and remove a running container
-   */
-  async stopAndRemoveContainer(containerNameOrId: string): Promise<void> {
-    try {
-      this.logger.log(`🛑 Stopping and removing container: ${containerNameOrId}`);
-      await execPromise(`docker rm -f ${containerNameOrId}`);
-      this.logger.log(`✅ Container removed: ${containerNameOrId}`);
-    } catch (error) {
-      this.logger.error(`⚠️ Error removing container ${containerNameOrId}:`, error.message);
-    }
-  }
-
-  /**
    * Force-remove a container if it exists; a missing container is not an error
    */
-  private async removeContainerIfExists(containerName: string): Promise<void> {
+  async removeContainerIfExists(containerName: string): Promise<void> {
     try {
       // Recent Docker exits 0 for a missing container; it only prints the name when it removed one
-      const { stdout } = await execPromise(`docker rm -f ${containerName}`);
+      const { stdout } = await runCommand('docker', ['rm', '--force', containerName], {
+        timeoutMs: 60000,
+      });
       if (stdout.trim()) {
-        this.logger.log(`♻️ Removed previous container: ${containerName}`);
+        this.logger.log(`♻️ Removed container: ${containerName}`);
       }
     } catch (error) {
       // Older Docker versions exit 1 for a missing container
-      if (!/No such container/i.test(error.message)) {
+      if (!/No such container/i.test(error.output ?? '')) {
         throw error;
       }
     }
+  }
+
+  /**
+   * Force-remove every container carrying `label` (e.g. leftover test containers)
+   * @returns number of containers removed
+   */
+  async removeContainersByLabel(label: string): Promise<number> {
+    const { stdout } = await runCommand(
+      'docker',
+      ['ps', '--all', '--quiet', '--filter', `label=${label}`],
+      { timeoutMs: 15000 },
+    );
+    const ids = stdout.split('\n').filter(Boolean);
+    if (ids.length > 0) {
+      await runCommand('docker', ['rm', '--force', ...ids], { timeoutMs: 60000 });
+    }
+    return ids.length;
   }
 
   /**
@@ -356,18 +411,16 @@ CMD ${JSON.stringify(cmdForDockerfile)}
     containerPort: number | string = null,
   ): Promise<PortInspectInfo> {
     try {
-      const cmd = containerPort
-        ? `docker port ${containerIdOrName} ${containerPort}/tcp`
-        : `docker port ${containerIdOrName}`;
-      const { stdout } = await execPromise(cmd);
+      const args = ['port', containerIdOrName, ...(containerPort ? [`${containerPort}/tcp`] : [])];
+      const { stdout } = await runCommand('docker', args, { timeoutMs: 15000 });
       const portMappings = stdout.trim();
 
-      // Try to find first host port in the output
-      const m = portMappings.match(/0.0.0.0:(\d+)/);
-      const hostPort = m ? m[1] : null;
+      // Lines look like "3000/tcp -> 127.0.0.1:60264"; take the first host port
+      const match = portMappings.match(/->\s*\S*:(\d+)/);
+      const hostPort = match ? match[1] : null;
       const url = hostPort ? `http://localhost:${hostPort}` : null;
-      return { hostPort: hostPort ? String(hostPort) : null, url, portMappings };
-    } catch (error) {
+      return { hostPort, url, portMappings };
+    } catch {
       // Container may not have published ports or may not exist
       return { hostPort: null, url: null, portMappings: '' };
     }

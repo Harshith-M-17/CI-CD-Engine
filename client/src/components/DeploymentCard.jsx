@@ -6,7 +6,7 @@ function DeploymentCard({ deployment }) {
   return (
     <div className="deployment-card">
       <h3>{repoUrl}</h3>
-      <p>Status: {status}</p>
+      <p>Build: {status}{deployInfo.status && <> · Container: <strong>{deployInfo.status}</strong></>}</p>
       <p>URL: {deployInfo.url ? (
         <a href={deployInfo.url} target="_blank" rel="noopener noreferrer">{deployInfo.url}</a>
       ) : 'N/A'}</p>

@@ -257,7 +257,23 @@ function Logs() {
         {build.deployInfo && build.deployInfo.containerId && (
           <div className="info-row">
             <span className="info-label">Container:</span>
-            <span className="info-value">{build.deployInfo.containerId}</span>
+            <span className="info-value">
+              {build.deployInfo.containerName || build.deployInfo.containerId.slice(0, 12)}
+              {build.deployInfo.status && (
+                <span className={`container-status container-${build.deployInfo.status}`}>
+                  {build.deployInfo.status}
+                </span>
+              )}
+            </span>
+          </div>
+        )}
+
+        {build.deployInfo && build.deployInfo.containerPort && (
+          <div className="info-row">
+            <span className="info-label">Ports:</span>
+            <span className="info-value">
+              localhost:{build.deployInfo.hostPort} → container:{build.deployInfo.containerPort}
+            </span>
           </div>
         )}
 
@@ -268,6 +284,32 @@ function Logs() {
           </div>
         )}
       </div>
+
+      {build.config && build.config.runtime && (
+        <div className="build-info-card">
+          <h3 className="card-title">⚙️ Build settings used</h3>
+          {[
+            ['Runtime', build.config.runtime === 'node' ? 'Node.js (generated Dockerfile)' : 'Repository Dockerfile'],
+            ['Node.js', build.config.nodeVersion],
+            ['Install', build.config.installCommand],
+            ['Build', build.config.buildCommand],
+            ['Test', build.config.testCommand],
+            ['Start', build.config.startCommand],
+            ['Container port', build.config.containerPort],
+          ]
+            .filter(([, value]) => value !== null && value !== undefined)
+            .map(([label, value]) => (
+              <div className="info-row" key={label}>
+                <span className="info-label">{label}:</span>
+                {value === '' ? (
+                  <span className="info-value muted">skipped</span>
+                ) : (
+                  <code className="info-value">{value}</code>
+                )}
+              </div>
+            ))}
+        </div>
+      )}
 
       {artifact && artifact.imageRef && (
         <div className="build-info-card artifact-card">

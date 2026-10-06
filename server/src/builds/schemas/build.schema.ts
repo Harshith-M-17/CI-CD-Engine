@@ -53,6 +53,18 @@ export class DeployInfo {
   @Prop({ type: String, default: null })
   containerId: string | null;
 
+  @ApiPropertyOptional({ description: 'Docker container name' })
+  @Prop({ type: String, default: null })
+  containerName: string | null;
+
+  @ApiPropertyOptional({ description: 'Container state when last checked (running, exited, ...)' })
+  @Prop({ type: String, default: null })
+  status: string | null;
+
+  @ApiPropertyOptional({ description: 'Port the app listens on inside the container' })
+  @Prop({ type: Number, default: null })
+  containerPort: number | null;
+
   @ApiPropertyOptional({ description: 'Host port for the deployment' })
   @Prop({ type: String, default: null })
   hostPort: string | null;
@@ -79,6 +91,43 @@ export class DeployInfo {
 }
 
 export const DeployInfoSchema = SchemaFactory.createForClass(DeployInfo);
+
+/**
+ * Snapshot of the settings this build actually used, after auto-detection.
+ * '' means the step was skipped; null means not applicable (repo Dockerfile).
+ */
+@Schema({ _id: false })
+export class BuildConfig {
+  @ApiPropertyOptional({ enum: ['node', 'dockerfile'] })
+  @Prop({ type: String, default: null })
+  runtime: 'node' | 'dockerfile' | null;
+
+  @ApiPropertyOptional({ example: '24' })
+  @Prop({ type: String, default: null })
+  nodeVersion: string | null;
+
+  @ApiPropertyOptional({ example: 'npm ci' })
+  @Prop({ type: String, default: null })
+  installCommand: string | null;
+
+  @ApiPropertyOptional({ example: 'npm run build' })
+  @Prop({ type: String, default: null })
+  buildCommand: string | null;
+
+  @ApiPropertyOptional({ example: 'npm test' })
+  @Prop({ type: String, default: null })
+  testCommand: string | null;
+
+  @ApiPropertyOptional({ example: 'npm start' })
+  @Prop({ type: String, default: null })
+  startCommand: string | null;
+
+  @ApiPropertyOptional({ example: 3000 })
+  @Prop({ type: Number, default: null })
+  containerPort: number | null;
+}
+
+export const BuildConfigSchema = SchemaFactory.createForClass(BuildConfig);
 
 /**
  * The Docker image a successful build produced. Built once, tested by image ID,
@@ -146,6 +195,10 @@ export class Build extends Document {
   @ApiProperty({ type: BuildSteps })
   @Prop({ type: BuildStepsSchema, default: () => ({}) })
   steps: BuildSteps;
+
+  @ApiProperty({ type: BuildConfig })
+  @Prop({ type: BuildConfigSchema, default: () => ({}) })
+  config: BuildConfig;
 
   @ApiProperty({ type: Artifact })
   @Prop({ type: ArtifactSchema, default: () => ({}) })

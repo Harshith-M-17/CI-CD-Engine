@@ -50,6 +50,20 @@ describe('DeployForge API (e2e)', () => {
       .expect(400);
   });
 
+  it.each([
+    [{ containerPort: 70000 }, /containerPort must not be greater than 65535/],
+    [{ nodeVersion: '18' }, /supported LTS versions: 24, 22/],
+    [{ startCommand: 'npm start\nUSER root' }, /startCommand must be a single line/],
+    [{ runtime: 'python' }, /runtime must be one of/],
+    [{ privileged: true }, /property privileged should not exist/],
+  ])('POST /api/builds rejects invalid build settings %j', async (config, message) => {
+    const res = await request(app.getHttpServer())
+      .post('/api/builds')
+      .send({ repoUrl: 'https://github.com/owner/repo', config })
+      .expect(400);
+    expect(res.body.message.join(' ')).toMatch(message);
+  });
+
   it('POST /api/deployments returns 404 for an unknown build', () => {
     return request(app.getHttpServer())
       .post('/api/deployments')

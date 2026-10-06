@@ -116,6 +116,9 @@
   padding: 1rem;
   border-radius: 6px;
   font-weight: 500;
+  /* deploy errors can include the app's last log lines */
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .deploy-message.success {
@@ -271,4 +274,25 @@
   margin-top: 0.75rem;
   color: #b9770e;
   font-size: 0.95rem;
+}
+
+/* Deployed container state */
+.container-status {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: #fdedec;
+  color: #c0392b;
+}
+
+.container-status.container-running {
+  background: #e8f8ef;
+  color: #1e8449;
+}
+
+.info-value.muted {
+  color: #95a5a6;
+  font-style: italic;
 }

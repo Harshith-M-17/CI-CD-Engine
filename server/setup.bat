@@ -14,7 +14,7 @@ REM Check Node.js
 echo 📦 Checking Node.js version...
 node -v >nul 2>&1
 if %errorlevel% neq 0 (
-    echo ❌ Node.js is not installed. Please install Node.js 20 or higher.
+    echo ❌ Node.js is not installed. Please install Node.js 22 or higher.
     exit /b 1
 ) else (
     node -v
