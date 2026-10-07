@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { randomBytes } from 'crypto';
@@ -12,6 +17,10 @@ import {
   UpdateProjectDto,
 } from './dto/project.dto';
 import { SecretBoxService } from '../common/crypto/secret-box.service';
+import { DeploymentsService } from '../deployments/deployments.service';
+import { DeploymentHistoryService } from '../deployments/deployment-history.service';
+import { DeploymentRecordStatus } from '../deployments/schemas/deployment.schema';
+import { ArtifactStatus } from '../common/enums/artifact-status.enum';
 import { Build } from '../builds/schemas/build.schema';
 import { BuildsService } from '../builds/builds.service';
 import { DeploymentState } from '../common/enums/deployment-state.enum';
@@ -24,6 +33,8 @@ export class ProjectsService {
     private readonly buildsService: BuildsService,
     private readonly config: ConfigService,
     private readonly secretBox: SecretBoxService,
+    private readonly deployments: DeploymentsService,
+    private readonly history: DeploymentHistoryService,
   ) {}
 
   /** Returns the webhook secret this once; later reads never include it */
@@ -142,6 +153,61 @@ export class ProjectsService {
       throw new NotFoundException('Project not found');
     }
     return this.listEnv(id, ownerId);
+  }
+
+  /** Version history, newest first */
+  async listDeployments(id: string, ownerId: string) {
+    await this.get(id, ownerId);
+    const deployments = await this.history.listForProject(id, ownerId);
+    // Which versions can still be restored: their artifact must still exist
+    const builds = await this.buildModel
+      .find({ _id: { $in: deployments.map((d) => d.build) } })
+      .select('artifact.status artifact.imageId');
+    const available = new Set(
+      builds
+        .filter((b) => b.artifact?.status === ArtifactStatus.AVAILABLE)
+        .map((b) => b.artifact.imageId),
+    );
+    return {
+      deployments: deployments.map((d) => ({ ...d, imageAvailable: available.has(d.imageId) })),
+    };
+  }
+
+  /**
+   * Roll back to an earlier version by deploying its EXISTING image again —
+   * the same claim + queue + health check as any deploy, never a rebuild.
+   * It becomes a new version ("rollback of vN"); the current one is marked rolled-back.
+   */
+  async rollback(id: string, ownerId: string, deploymentId: string) {
+    await this.get(id, ownerId);
+    const target = await this.history.findForProject(deploymentId, id, ownerId);
+    if (!target) {
+      throw new NotFoundException('Deployment not found in this project');
+    }
+    if (target.status === DeploymentRecordStatus.RUNNING) {
+      throw new ConflictException(`v${target.version} is already the live version`);
+    }
+    if (target.health?.status !== 'healthy') {
+      throw new BadRequestException(
+        `v${target.version} never passed its health check (${target.status}); only versions that ran successfully can be restored`,
+      );
+    }
+    const build = await this.buildModel.findOne({ _id: target.build, owner: ownerId });
+    if (
+      !build ||
+      build.artifact?.status !== ArtifactStatus.AVAILABLE ||
+      build.artifact.imageId !== target.imageId // same immutable image, or nothing
+    ) {
+      throw new ConflictException(
+        `The image of v${target.version} is no longer kept (only the newest artifacts per repository are). ` +
+          'A rollback never rebuilds: start a new build of that commit instead.',
+      );
+    }
+    return this.deployments.create({ buildId: build.id }, ownerId, {
+      kind: 'rollback',
+      trigger: 'rollback',
+      rollbackOf: target,
+    });
   }
 
   /** Build the tip of the project's branch now (same pipeline as a push) */

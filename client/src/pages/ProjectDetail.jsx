@@ -4,6 +4,7 @@ import { buildProject, getProject, getProjectBuilds, rotateWebhookSecret, update
 import WebhookSetup from '../components/WebhookSetup';
 import EnvVars from '../components/EnvVars';
 import HealthBadge from '../components/HealthBadge';
+import DeploymentHistory from '../components/DeploymentHistory';
 import { useSocketConnected, useUserBuildEvents } from '../realtime';
 import './Projects.css';
 
@@ -23,6 +24,7 @@ function ProjectDetail() {
   const [healthPath, setHealthPath] = useState('');
   const [startupTimeout, setStartupTimeout] = useState(60);
   const [message, setMessage] = useState('');
+  const [eventCount, setEventCount] = useState(0); // bumps on live events → history reloads
 
   const load = useCallback(async () => {
     try {
@@ -43,7 +45,10 @@ function ProjectDetail() {
 
   // Live: reload when one of this project's builds changes (or after a reconnect)
   useUserBuildEvents((event) => {
-    if (!event || event.projectId === id) load();
+    if (!event || event.projectId === id) {
+      load();
+      setEventCount((n) => n + 1);
+    }
   });
 
   // Fallback only: poll slowly while the live connection is down
@@ -136,6 +141,8 @@ function ProjectDetail() {
           </button>
         </div>
       </div>
+
+      <DeploymentHistory projectId={id} refreshKey={eventCount} />
 
       <EnvVars projectId={id} />
 

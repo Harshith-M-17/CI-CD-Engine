@@ -22,3 +22,10 @@
 .trigger-badge { font-size: 0.8rem; padding: 0.1rem 0.5rem; border-radius: 999px; background: #ecf0f1; }
 .trigger-badge.webhook { background: #e8f4fd; color: #1f618d; }
 @media (max-width: 768px) { .history-row { grid-template-columns: 1fr 1fr; } }
+.version-row { display: grid; grid-template-columns: 50px 110px 160px 70px 1fr 200px 160px; gap: 0.75rem; align-items: center; background: white; border-radius: 6px; padding: 0.5rem 0.75rem; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08); font-size: 0.9rem; }
+.version-row.live { outline: 2px solid #27ae60; }
+.version-status { font-size: 0.8rem; text-transform: uppercase; color: #7f8c8d; }
+.version-status.status-running { color: #1e8449; font-weight: 700; }
+.version-status.status-failed { color: #c0392b; }
+.rollback-btn { margin-left: 0.5rem; padding: 0.2rem 0.6rem; border: none; border-radius: 4px; background: #8e44ad; color: white; cursor: pointer; }
+@media (max-width: 900px) { .version-row { grid-template-columns: 1fr 1fr; } }

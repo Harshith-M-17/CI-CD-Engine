@@ -5,6 +5,7 @@ import { ProjectsService } from './projects.service';
 import { Project, ProjectSchema } from './schemas/project.schema';
 import { Build, BuildSchema } from '../builds/schemas/build.schema';
 import { BuildsModule } from '../builds/builds.module';
+import { DeploymentsModule } from '../deployments/deployments.module';
 
 @Module({
   imports: [
@@ -13,6 +14,7 @@ import { BuildsModule } from '../builds/builds.module';
       { name: Build.name, schema: BuildSchema },
     ]),
     BuildsModule,
+    DeploymentsModule,
   ],
   controllers: [ProjectsController],
   providers: [ProjectsService],

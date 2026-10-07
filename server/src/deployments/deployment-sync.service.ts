@@ -3,6 +3,7 @@ import { Build } from '../builds/schemas/build.schema';
 import { DeploymentState, TRANSITIONAL_STATES } from '../common/enums/deployment-state.enum';
 import { DockerService } from '../common/services/docker.service';
 import { EventsPublisher } from '../events/events.publisher';
+import { DeploymentHistoryService } from './deployment-history.service';
 
 export interface ActionOutcome {
   state: DeploymentState;
@@ -19,6 +20,7 @@ export class DeploymentSyncService {
   constructor(
     private readonly dockerService: DockerService,
     private readonly events: EventsPublisher,
+    private readonly history: DeploymentHistoryService,
   ) {}
 
   /**
@@ -70,6 +72,7 @@ export class DeploymentSyncService {
       }
       await build.save();
       await this.events.publishBuild(build); // drift shows up live, too
+      await this.history.syncFromBuild(build);
     }
   }
 }

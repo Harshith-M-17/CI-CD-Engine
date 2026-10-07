@@ -74,6 +74,20 @@ React → API (main.ts) ── save build {queued} / claim deploy state ──�
   sweeps leftover clone folders and test containers, then starts consuming.
 - If Redis is down the API answers 503 within 5 s instead of hanging.
 
+## Deployment versions and rollback
+
+- `Build.deployInfo` is the live state of a build's container; the `deployments` collection is the
+  append-only history: one record per deploy request with a per-project version (v1, v2, … from an
+  atomic `$inc` counter), image ref + immutable image ID, commit, trigger (manual / auto /
+  rollback), health, container, URL, timestamps and duration.
+- Record status: `pending → running | failed`, later `superseded` (newer deploy), `rolled-back`
+  (replaced by a rollback), `stopped`, `deleted`. Final statuses are never overwritten.
+- `GET /api/projects/:id/deployments` lists versions; `POST /api/projects/:id/rollback {deploymentId}`
+  redeploys that version's existing image through the normal claim → queue → health check path
+  (a new version "rollback of vN"). It never rebuilds: if the image was pruned by the retention
+  policy (newest `ARTIFACT_RETENTION` per repo), the rollback is refused with 409. The current
+  version is only replaced once the restored one is healthy.
+
 ## Environment variables and health checks
 
 - Project variables: `PUT /api/projects/:id/env/:KEY {value, secret}` / `DELETE`. Values are
@@ -181,6 +195,8 @@ npm run start:worker:dev     # worker (second terminal); restarts when the API r
 | POST/GET | `/api/projects` | Create (returns webhook secret once) / list projects |
 | GET/PATCH | `/api/projects/:id` | Project details / change branch, auto-deploy, build + health settings |
 | GET/PUT/DELETE | `/api/projects/:id/env[/:KEY]` | Environment variables (secret values write-only) |
+| GET | `/api/projects/:id/deployments` | Deployment versions, newest first |
+| POST | `/api/projects/:id/rollback` | Redeploy an earlier version's image (never rebuilds) |
 | POST | `/api/projects/:id/builds` | Build the branch tip now |
 | POST | `/api/projects/:id/webhook-secret` | Rotate the webhook secret |
 | POST | `/api/webhooks/github/:projectId` | GitHub push webhook (public, signature-checked) |

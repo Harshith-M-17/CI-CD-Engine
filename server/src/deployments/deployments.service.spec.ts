@@ -3,6 +3,15 @@ import { DeploymentsService, LIFECYCLE } from './deployments.service';
 import { DeploymentSyncService } from './deployment-sync.service';
 import { TRANSITIONAL_STATES } from '../common/enums/deployment-state.enum';
 
+const history = {
+  create: jest.fn(),
+  syncFromBuild: jest.fn(),
+  markReplaced: jest.fn(),
+  replaceOtherVersionsOfBuild: jest.fn(),
+  markFailed: jest.fn(),
+  kindOf: jest.fn(),
+};
+
 const events = {
   publishBuild: jest.fn(),
   logStream: () => ({ write: () => undefined, flush: async () => undefined }),
@@ -39,13 +48,15 @@ describe('DeploymentsService (API: claim + enqueue)', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
-    const sync = new DeploymentSyncService(docker as never, events as never);
+    history.create.mockResolvedValue({ version: 7 });
+    const sync = new DeploymentSyncService(docker as never, events as never, history as never);
     service = new DeploymentsService(
       buildModel as never,
       queue as never,
       docker as never,
       sync,
       events as never,
+      history as never,
     );
   });
 
@@ -63,7 +74,13 @@ describe('DeploymentsService (API: claim + enqueue)', () => {
       { buildId: BUILD_ID, action: 'deploy' },
       expect.objectContaining({ jobId, attempts: 1 }),
     );
-    expect(result).toMatchObject({ changed: true, state: 'created', jobId });
+    expect(result).toMatchObject({ changed: true, state: 'created', jobId, version: 7 });
+    // The version record gets the ID written into the build by the same atomic claim
+    const deploymentId = update.$set['deployInfo.deploymentId'];
+    expect(history.create).toHaveBeenCalledWith(
+      expect.objectContaining({ id: deploymentId, kind: 'deploy', trigger: 'manual' }),
+    );
+    expect(result.deploymentId).toBe(deploymentId);
   });
 
   it('releases the claim and answers 503 when the queue is down', async () => {
@@ -76,6 +93,7 @@ describe('DeploymentsService (API: claim + enqueue)', () => {
     );
     expect(claimed.deployInfo.state).toBe('failed');
     expect(claimed.steps.deploy.status).toBe('failure');
+    expect(history.markFailed).toHaveBeenCalled(); // the version is recorded as failed, not left pending
   });
 
   it('queues a stop for a running deployment', async () => {

@@ -56,6 +56,10 @@ export class Project extends Document {
   @Prop({ type: Number, default: 60 })
   startupTimeoutSeconds: number;
 
+  /** Last deployment version number handed out (incremented atomically) */
+  @Prop({ type: Number, default: 0 })
+  deploymentSeq: number;
+
   /** Encrypted; not loaded unless explicitly selected (`+envVars`) */
   @Prop({ type: [EnvVarSchema], default: [], select: false })
   envVars: EnvVar[];

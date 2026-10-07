@@ -9,7 +9,7 @@ import {
 import { InjectModel } from '@nestjs/mongoose';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import { Build } from '../builds/schemas/build.schema';
 import { BuildStatus } from '../common/enums/build-status.enum';
 import { BuildStepStatus } from '../common/enums/build-step-status.enum';
@@ -20,6 +20,15 @@ import { RefreshDeploymentDto } from './dto/refresh-deployment.dto';
 import { DockerService } from '../common/services/docker.service';
 import { DeploymentSyncService } from './deployment-sync.service';
 import { EventsPublisher } from '../events/events.publisher';
+import { DeploymentHistoryService } from './deployment-history.service';
+import { Deployment } from './schemas/deployment.schema';
+
+export interface DeployOptions {
+  kind?: 'deploy' | 'rollback';
+  trigger?: 'manual' | 'auto' | 'rollback';
+  /** For a rollback: the earlier version being restored */
+  rollbackOf?: Deployment | null;
+}
 import {
   addJob,
   DEPLOYMENT_JOB_OPTIONS,
@@ -77,15 +86,22 @@ export class DeploymentsService {
     private readonly dockerService: DockerService,
     private readonly sync: DeploymentSyncService,
     private readonly events: EventsPublisher,
+    private readonly history: DeploymentHistoryService,
   ) {}
 
   /**
    * Deploy (or redeploy) a build's tested artifact. The worker runs the exact
    * image ID the tests ran against; nothing is rebuilt.
    */
-  async create(createDeploymentDto: CreateDeploymentDto, ownerId: string) {
+  async create(
+    createDeploymentDto: CreateDeploymentDto,
+    ownerId: string,
+    options: DeployOptions = {},
+  ) {
     const { buildId } = createDeploymentDto;
     const jobId = this.newJobId(buildId, 'deploy');
+    // The version record's ID is set inside the claim, so the build always points at it
+    const deploymentId = new Types.ObjectId();
 
     // Atomic claim: only a successful build with an available artifact and no
     // action in flight matches, so concurrent requests cannot both deploy it.
@@ -106,6 +122,7 @@ export class DeploymentsService {
           'deployInfo.stateChangedAt': new Date(),
           'deployInfo.jobId': jobId,
           'deployInfo.requestedAt': new Date(),
+          'deployInfo.deploymentId': deploymentId,
         },
       },
       { new: true },
@@ -114,7 +131,15 @@ export class DeploymentsService {
       throw await this.explainUnclaimableBuild(buildId, ownerId);
     }
 
-    return this.enqueue(build, 'deploy', jobId);
+    const record = await this.history.create({
+      id: deploymentId,
+      build,
+      kind: options.kind ?? 'deploy',
+      trigger: options.trigger ?? 'manual',
+      rollbackOf: options.rollbackOf,
+    });
+    const result = await this.enqueue(build, 'deploy', jobId, deploymentId);
+    return { ...result, deploymentId, version: record.version };
   }
 
   stop(buildId: string, ownerId: string) {
@@ -184,7 +209,12 @@ export class DeploymentsService {
     return `${buildId}-${action}-${Date.now()}`;
   }
 
-  private async enqueue(build: Build, action: DeploymentAction, jobId: string) {
+  private async enqueue(
+    build: Build,
+    action: DeploymentAction,
+    jobId: string,
+    deploymentId?: Types.ObjectId,
+  ) {
     try {
       await addJob(
         this.queue,
@@ -197,6 +227,9 @@ export class DeploymentsService {
       this.logger.error(`Could not queue ${action} for ${build.id}: ${error.message}`);
       build.deployInfo.error = `Could not queue ${action}: ${error.message}`;
       build.deployInfo.jobId = null; // a late-arriving job must not act on this claim
+      if (deploymentId) {
+        await this.history.markFailed(deploymentId, build.deployInfo.error);
+      }
       if (action === 'deploy') {
         build.steps.deploy.status = BuildStepStatus.FAILURE;
         build.steps.deploy.logs = build.deployInfo.error;

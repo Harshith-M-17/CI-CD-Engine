@@ -260,7 +260,9 @@ export class BuildProcessor extends WorkerHost {
     try {
       build.logs += `🚀 Auto-deploy queued (project ${project.name})\n`;
       await this.persist(build);
-      await this.deployments.create({ buildId: build.id }, build.owner.toString());
+      await this.deployments.create({ buildId: build.id }, build.owner.toString(), {
+        trigger: 'auto',
+      });
     } catch (error) {
       this.logger.warn(`Auto-deploy of ${build.id} not queued: ${error.message}`);
     }

@@ -12,7 +12,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { ProjectsService } from './projects.service';
-import { CreateProjectDto, SetEnvVarDto, UpdateProjectDto } from './dto/project.dto';
+import { CreateProjectDto, RollbackDto, SetEnvVarDto, UpdateProjectDto } from './dto/project.dto';
 import { AuthUser, CurrentUser } from '../auth/auth.decorators';
 import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
 
@@ -77,6 +77,25 @@ export class ProjectsController {
     @CurrentUser() user: AuthUser,
   ) {
     return this.projects.deleteEnv(id, user.id, key);
+  }
+
+  @Get(':id/deployments')
+  @ApiOperation({ summary: 'Deployment versions (v1, v2, …), newest first' })
+  listDeployments(@Param('id', ParseObjectIdPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.projects.listDeployments(id, user.id);
+  }
+
+  @Post(':id/rollback')
+  @HttpCode(HttpStatus.ACCEPTED)
+  @ApiOperation({ summary: "Redeploy an earlier version's existing image (never rebuilds)" })
+  @ApiResponse({ status: 202, description: 'Rollback queued as a new version' })
+  @ApiResponse({ status: 409, description: 'Already live, or its image is no longer kept' })
+  rollback(
+    @Param('id', ParseObjectIdPipe) id: string,
+    @Body() dto: RollbackDto,
+    @CurrentUser() user: AuthUser,
+  ) {
+    return this.projects.rollback(id, user.id, dto.deploymentId);
   }
 
   @Post(':id/webhook-secret')

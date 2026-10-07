@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
+  IsMongoId,
   IsInt,
   Max,
   Min,
@@ -109,4 +110,10 @@ export class UpdateProjectDto extends HealthSettings {
   @ValidateNested()
   @Type(() => BuildConfigDto)
   config?: BuildConfigDto;
+}
+
+export class RollbackDto {
+  @ApiProperty({ description: 'ID of an earlier deployment version of this project' })
+  @IsMongoId()
+  deploymentId: string;
 }

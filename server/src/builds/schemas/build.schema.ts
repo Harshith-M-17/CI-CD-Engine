@@ -116,6 +116,12 @@ export class DeployInfo {
   @Prop({ type: [String], default: undefined })
   envKeys?: string[];
 
+  @ApiPropertyOptional({
+    description: 'Version record (deployments collection) of the current deploy',
+  })
+  @Prop({ type: MongooseSchema.Types.ObjectId, ref: 'Deployment', default: null })
+  deploymentId: Types.ObjectId | null;
+
   @ApiPropertyOptional({ description: 'When this deployment was requested (newest request wins)' })
   @Prop({ type: Date, default: null })
   requestedAt: Date | null;

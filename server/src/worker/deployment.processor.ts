@@ -20,6 +20,7 @@ import {
   DEFAULT_STARTUP_TIMEOUT_SECONDS,
   HealthCheckService,
 } from '../deployments/health-check.service';
+import { DeploymentHistoryService } from '../deployments/deployment-history.service';
 
 interface DeploySettings {
   env: Record<string, string>;
@@ -46,14 +47,16 @@ export class DeploymentProcessor extends WorkerHost {
     private readonly events: EventsPublisher,
     private readonly health: HealthCheckService,
     private readonly secretBox: SecretBoxService,
+    private readonly history: DeploymentHistoryService,
   ) {
     super();
   }
 
-  /** Save + tell the browser */
+  /** Save + tell the browser + keep the version history in step */
   private async persist(build: Build) {
     await build.save();
     await this.events.publishBuild(build);
+    await this.history.syncFromBuild(build);
   }
 
   async process(job: Job<DeploymentJobData>): Promise<ActionOutcome> {
@@ -121,6 +124,8 @@ export class DeploymentProcessor extends WorkerHost {
       buildId,
       env: settings.env,
     });
+    // The same-named container from an earlier deploy of this build is gone now
+    await this.history.replaceOtherVersionsOfBuild(build, build.deployInfo.deploymentId);
 
     // Record exactly which artifact is running, and which variables (names only) it got
     build.deployInfo = {
@@ -132,6 +137,7 @@ export class DeploymentProcessor extends WorkerHost {
       error: null,
       jobId: build.deployInfo.jobId,
       requestedAt,
+      deploymentId: build.deployInfo.deploymentId,
       stateChangedAt: new Date(),
       containerPort,
       hostPort: run.hostPort || null,
@@ -191,13 +197,16 @@ export class DeploymentProcessor extends WorkerHost {
     );
     if (newer) {
       // A later deploy request exists: step aside
+      await this.history.markReplaced(build, newer.deployInfo.deploymentId, false);
       await this.retire(build, `superseded by the newer deploy of build ${newer.id}`);
       return { state: DeploymentState.DELETED, status: 'removed', error: null };
     }
 
+    const isRollback = (await this.history.kindOf(build.deployInfo.deploymentId)) === 'rollback';
     for (const old of others) {
       // An old deployment with its own action in flight is left for that action to finish
       if (!TRANSITIONAL_STATES.includes(old.deployInfo.state)) {
+        await this.history.markReplaced(old, build.deployInfo.deploymentId, isRollback);
         await this.retire(old, `replaced by build ${build.id}`);
       }
     }

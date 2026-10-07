@@ -214,3 +214,9 @@ export const setProjectEnv = (id, key, value, secret) =>
   call(() => apiClient.put(`/projects/${id}/env/${encodeURIComponent(key)}`, { value, secret }), 'Failed to save variable');
 export const deleteProjectEnv = (id, key) =>
   call(() => apiClient.delete(`/projects/${id}/env/${encodeURIComponent(key)}`), 'Failed to delete variable');
+
+// --- Deployment versions + rollback ----------------------------------------
+export const getProjectDeployments = (id) =>
+  call(() => apiClient.get(`/projects/${id}/deployments`), 'Failed to load deployments');
+export const rollbackProject = (id, deploymentId) =>
+  call(() => apiClient.post(`/projects/${id}/rollback`, { deploymentId }), 'Rollback failed');

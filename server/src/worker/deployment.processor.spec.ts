@@ -5,6 +5,15 @@ import { DeploymentSyncService } from '../deployments/deployment-sync.service';
 import { SecretBoxService } from '../common/crypto/secret-box.service';
 import { envContext } from '../projects/projects.service';
 
+const history = {
+  create: jest.fn(),
+  syncFromBuild: jest.fn(),
+  markReplaced: jest.fn(),
+  replaceOtherVersionsOfBuild: jest.fn(),
+  markFailed: jest.fn(),
+  kindOf: jest.fn(),
+};
+
 const BUILD_ID = '6ac48e22dda317540b5ba49e';
 const PROJECT_ID = '6ac48e22dda317540b5ba111';
 const IMAGE_ID = 'sha256:1111111111111111111111111111111111111111111111111111111111111111';
@@ -94,7 +103,7 @@ describe('DeploymentProcessor (worker)', () => {
     docker.stopContainer.mockResolvedValue(undefined);
     projectModel.findById.mockReturnValue({ select: jest.fn().mockResolvedValue(project) });
     buildModel.find.mockResolvedValue([]);
-    const sync = new DeploymentSyncService(docker as never, events as never);
+    const sync = new DeploymentSyncService(docker as never, events as never, history as never);
     processor = new DeploymentProcessor(
       buildModel as never,
       projectModel as never,
@@ -103,6 +112,7 @@ describe('DeploymentProcessor (worker)', () => {
       events as never,
       health as never,
       secretBox,
+      history as never,
     );
   });
 
@@ -221,7 +231,7 @@ describe('DeploymentProcessor (worker)', () => {
     beforeEach(() => health.waitUntilHealthy.mockResolvedValue(healthy));
 
     it('retires the previous deployment only after the new one is healthy', async () => {
-      const build = claimedBuild({ requestedAt: new Date(2000) });
+      const build = claimedBuild({ requestedAt: new Date(2000), deploymentId: 'v-new' });
       const old = other('running', 1000);
       buildModel.findById.mockResolvedValue(build);
       buildModel.find.mockResolvedValue([old]);
@@ -231,6 +241,20 @@ describe('DeploymentProcessor (worker)', () => {
       expect(docker.removeContainerIfExists).toHaveBeenCalledWith('c-1000');
       expect(old.deployInfo).toMatchObject({ state: 'deleted', containerId: null });
       expect(build.deployInfo.state).toBe('running');
+      expect(history.markReplaced).toHaveBeenCalledWith(old, 'v-new', false); // superseded
+    });
+
+    it('marks the replaced version rolled-back when the new one is a rollback', async () => {
+      const build = claimedBuild({ requestedAt: new Date(2000), deploymentId: 'v-new' });
+      const old = other('running', 1000);
+      buildModel.findById.mockResolvedValue(build);
+      buildModel.find.mockResolvedValue([old]);
+      history.kindOf.mockResolvedValue('rollback');
+
+      await processor.process(job('deploy'));
+
+      expect(history.markReplaced).toHaveBeenCalledWith(old, 'v-new', true);
+      expect(docker.buildImage).not.toHaveBeenCalled(); // a rollback never builds
     });
 
     it('steps aside when a newer deploy of the project was requested', async () => {
